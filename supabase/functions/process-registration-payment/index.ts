@@ -86,7 +86,7 @@ serve(async (req) => {
       });
     }
 
-    const keyId = "rzp_live_T2arUsQZHfGFov";
+    const keyId = "rzp_live_Tzxzyw8g4b5LTv";
     const paymentLookup = await fetch(`https://api.razorpay.com/v1/payments/${razorpay_payment_id}`, {
       headers: { Authorization: "Basic " + btoa(`${keyId}:${keySecret}`) },
     });

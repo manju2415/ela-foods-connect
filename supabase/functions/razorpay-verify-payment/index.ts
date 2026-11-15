@@ -54,7 +54,7 @@ serve(async (req) => {
     // says nothing about the amount actually paid. Pull the real captured amount
     // straight from Razorpay so nothing downstream has to trust a client-supplied
     // number.
-    const keyId = "rzp_live_T2arUsQZHfGFov";
+    const keyId = "rzp_live_Tzxzyw8g4b5LTv";
     const paymentLookup = await fetch(`https://api.razorpay.com/v1/payments/${razorpay_payment_id}`, {
       headers: { Authorization: "Basic " + btoa(`${keyId}:${keySecret}`) },
     });

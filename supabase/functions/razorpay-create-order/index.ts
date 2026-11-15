@@ -100,7 +100,7 @@ serve(async (req) => {
       return json({ error: "Invalid amount" }, 400);
     }
 
-    const keyId = "rzp_live_T2arUsQZHfGFov";
+    const keyId = "rzp_live_Tzxzyw8g4b5LTv";
     const keySecret = Deno.env.get("RAZORPAY_KEY_SECRET")!;
 
     const orderPayload = {

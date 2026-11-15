@@ -17,7 +17,7 @@
 import { completeRegistration } from "./completeRegistration.ts";
 type Client = any;
 
-const RAZORPAY_KEY_ID = "rzp_live_T2arUsQZHfGFov";
+const RAZORPAY_KEY_ID = "rzp_live_Tzxzyw8g4b5LTv";
 
 export interface SettlePaymentAttemptContext {
   user_id?: string | null;

@@ -19,7 +19,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import { Capacitor } from "@capacitor/core";
 
-export const MAINTENANCE_MODE = true;
+export const MAINTENANCE_MODE = false;
 
 /** Paths that stay reachable during maintenance (prefix match on segment). */
 export const OPEN_PATH_PREFIXES = [
