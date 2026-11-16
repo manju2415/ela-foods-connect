@@ -106,8 +106,7 @@ const PARTNER_LABELS: Record<string, string> = {
 };
 
 /**
- * Message variables in template order (MSG91 Flow ##VAR1##, ##VAR2## ...;
- * WhatsApp body {{1}}, {{2}} ...):
+ * WhatsApp variables in template order (body {{1}}, {{2}} ...):
  *   order_confirmed:  1 order number, 2 order value
  *   order_dispatched: 1 order number, 2 partner, 3 delivery person, 4 contact number
  * Returns null when a dispatch message has no dispatch record.
@@ -127,6 +126,20 @@ export function buildVariables(row: ClaimedRow): string[] | null {
     fitVar(row.rider_name || "our delivery partner"),
     riderPhone,
   ];
+}
+
+/** Named SMS variables; keep these separate from the positional WhatsApp templates. */
+export type SmsVariables = { order_id: string } | { order_id: string; rider_name: string; rider_phone: string };
+
+export function buildSmsVariables(row: ClaimedRow): SmsVariables | null {
+  const orderNumber = fitVar(row.order_number);
+  if (!orderNumber) return null;
+  if (row.event === "order_confirmed") return { order_id: orderNumber };
+
+  const riderName = fitVar(row.rider_name ?? "");
+  const riderPhone = normalizeIndianMobile(row.rider_phone);
+  if (!row.partner_type || !riderName || !riderPhone) return null;
+  return { order_id: orderNumber, rider_name: riderName, rider_phone: riderPhone };
 }
 
 export type SendOutcome =
@@ -183,11 +196,9 @@ async function post(url: string, authKey: string, body: unknown): Promise<SendOu
 export const MSG91_FLOW_URL = "https://control.msg91.com/api/v5/flow/";
 export const MSG91_WHATSAPP_URL = "https://api.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/";
 
-/** Same request shape as add-network-user's invite SMS. */
-export function msg91SmsBody(flowId: string, phone10: string, vars: string[]) {
-  const recipient: Record<string, string> = { mobiles: `91${phone10}` };
-  vars.forEach((v, i) => { recipient[`VAR${i + 1}`] = v; });
-  return { template_id: flowId, short_url: "0", recipients: [recipient] };
+/** template_id is the MSG91 API template ID, not the DLT registration ID. */
+export function msg91SmsBody(templateId: string, phone10: string, vars: SmsVariables) {
+  return { template_id: templateId, short_url: "0", recipients: [{ mobiles: `91${phone10}`, ...vars }] };
 }
 
 export function msg91WhatsAppBody(integratedNumber: string, template: string, language: string, phone10: string, vars: string[]) {
@@ -208,8 +219,8 @@ export function msg91WhatsAppBody(integratedNumber: string, template: string, la
   };
 }
 
-export const sendSms = (authKey: string, flowId: string, phone10: string, vars: string[]) =>
-  post(MSG91_FLOW_URL, authKey, msg91SmsBody(flowId, phone10, vars));
+export const sendSms = (authKey: string, templateId: string, phone10: string, vars: SmsVariables) =>
+  post(MSG91_FLOW_URL, authKey, msg91SmsBody(templateId, phone10, vars));
 
 export const sendWhatsApp = (
   authKey: string, integratedNumber: string, template: string, language: string, phone10: string, vars: string[],

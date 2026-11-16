@@ -14,6 +14,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
+  buildSmsVariables,
   buildVariables,
   type ClaimedRow,
   jwtRole,
@@ -32,6 +33,7 @@ const BATCH = 25;
 
 type Result =
   | SendOutcome
+  | { outcome: "deferred" }
   | { outcome: "skipped"; error: string };
 
 serve(async (req) => {
@@ -86,6 +88,10 @@ serve(async (req) => {
       result = { outcome: "retry", error: `Worker error: ${String(e).slice(0, 200)}` };
     }
 
+    if (result.outcome === "deferred") {
+      counts.deferred = (counts.deferred ?? 0) + 1;
+      continue;
+    }
     const { error: doneErr } = await supabase.rpc("complete_order_notification", {
       p_id: row.id,
       p_outcome: result.outcome,
@@ -117,9 +123,35 @@ serve(async (req) => {
 
     const confirmed = row.event === "order_confirmed";
     if (row.channel === "sms") {
+      if (!confirmed && !["shipped", "out_for_delivery", "delivered", "undelivered"].includes(row.order_status)) {
+        return { outcome: "skipped", error: "Not sent: order is not dispatched" };
+      }
+      const smsVars = buildSmsVariables(row);
+      if (!smsVars) return { outcome: "failed", error: "Missing order number or dispatch rider name/phone" };
       const flowId = confirmed ? settings.sms.confirmationFlowId : settings.sms.dispatchFlowId;
       if (!settings.sms.enabled || !flowId) return { outcome: "skipped", error: "Not sent: SMS template not configured" };
-      return await sendSms(authKey, flowId, phone, vars);
+      if (!confirmed) {
+        // Read the current record, not just the claim snapshot: an admin may
+        // have rescheduled dispatch after this notification was claimed.
+        const { data: dispatch, error } = await supabase.from("order_dispatches")
+          .select("dispatched_at").eq("order_id", row.order_id).maybeSingle();
+        if (error) return { outcome: "retry", error: "Could not verify dispatch time" };
+        const dispatchTime = typeof dispatch?.dispatched_at === "string"
+          ? Date.parse(dispatch.dispatched_at) : NaN;
+        if (!Number.isFinite(dispatchTime)) return { outcome: "failed", error: "Missing or invalid dispatch timestamp" };
+        if (dispatchTime > Date.now()) {
+          // Keep the same id/seq. Waiting for dispatch is not a provider
+          // failure and must not consume its limited retry budget.
+          const { error: deferError } = await supabase.from("order_notifications").update({
+            status: "queued", locked_at: null, next_attempt_at: dispatch.dispatched_at,
+            attempts: Math.max(0, row.attempts - 1),
+            last_error: "Waiting for scheduled dispatch time", updated_at: new Date().toISOString(),
+          }).eq("id", row.id).eq("status", "sending").eq("attempts", row.attempts);
+          if (deferError) return { outcome: "retry", error: "Could not defer scheduled dispatch" };
+          return { outcome: "deferred" };
+        }
+      }
+      return await sendSms(authKey, flowId, phone, smsVars);
     }
     const wa = settings.whatsapp;
     const template = confirmed ? wa.confirmationTemplate : wa.dispatchTemplate;

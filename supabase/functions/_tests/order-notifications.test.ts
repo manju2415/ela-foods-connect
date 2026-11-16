@@ -5,6 +5,7 @@ import { assert, assertEquals, assertStrictEquals } from "jsr:@std/assert@1";
 import { db } from "./fake_supabase.ts";
 import { handlers } from "./fake_serve.ts";
 import {
+  buildSmsVariables,
   buildVariables,
   classifyHttp,
   type ClaimedRow,
@@ -101,8 +102,8 @@ Deno.test("classifyHttp: success, definite rejection, retryable, ambiguous", () 
 });
 
 Deno.test("MSG91 request bodies", () => {
-  assertEquals(msg91SmsBody("flow1", "9876543210", ["A", "B"]), {
-    template_id: "flow1", short_url: "0", recipients: [{ mobiles: "919876543210", VAR1: "A", VAR2: "B" }],
+  assertEquals(msg91SmsBody("template1", "9876543210", { order_id: "ELA-1001" }), {
+    template_id: "template1", short_url: "0", recipients: [{ mobiles: "919876543210", order_id: "ELA-1001" }],
   });
   const wa = msg91WhatsAppBody("9000000009", "order_confirmed", "en", "9876543210", ["A"]);
   assertEquals(wa.integrated_number, "919000000009");
@@ -137,6 +138,10 @@ const setup = (settings: unknown, rows: ClaimedRow[], env: { live?: boolean; key
   fetchCalls = [];
   completed = [];
   claimedRows = rows;
+  db.tables.order_dispatches = rows.filter((r) => r.event === "order_dispatched").map((r) => ({
+    order_id: r.order_id, dispatched_at: "2020-01-01T00:00:00Z",
+  }));
+  db.tables.order_notifications = rows.map((r) => ({ ...r, status: "sending", locked_at: "locked" }));
   fetchImpl = async () => new Response('{"type":"success","message":"req-1"}');
   if (settings !== undefined) db.tables.platform_settings.push({ key: "order_notifications", value: settings });
   db.rpcs.claim_order_notifications = () => {
@@ -214,7 +219,7 @@ Deno.test("worker: live SMS confirmation sends once with the right flow and reco
   assertEquals(fetchCalls.length, 1);
   assertEquals(fetchCalls[0].url, "https://control.msg91.com/api/v5/flow/");
   assertEquals(fetchCalls[0].body, {
-    template_id: "flow-c", short_url: "0", recipients: [{ mobiles: "919876543210", VAR1: "ELA-1001", VAR2: "250" }],
+    template_id: "flow-c", short_url: "0", recipients: [{ mobiles: "919876543210", order_id: "ELA-1001" }],
   });
   assertEquals(completed[0], { p_id: "n1", p_outcome: "sent", p_provider_request_id: "req-1", p_error: null, p_phone_last4: "3210" });
 });
@@ -223,7 +228,124 @@ Deno.test("worker: live dispatch SMS uses the dispatch flow and rider details", 
   setup(LIVE, [row({ event: "order_dispatched", order_status: "shipped", partner_type: "porter", rider_name: "Ravi", rider_phone: "9123456789" })], { live: true, key: true });
   await call();
   assertEquals(fetchCalls[0].body.template_id, "flow-d");
-  assertEquals(fetchCalls[0].body.recipients[0], { mobiles: "919876543210", VAR1: "ELA-1001", VAR2: "Porter", VAR3: "Ravi", VAR4: "9123456789" });
+  assertEquals(fetchCalls[0].body.recipients[0], { mobiles: "919876543210", order_id: "ELA-1001", rider_name: "Ravi", rider_phone: "9123456789" });
+});
+
+Deno.test("SMS variables use the customer-facing order number and require real rider details", () => {
+  assertEquals(buildSmsVariables(row()), { order_id: "ELA-1001" });
+  const dispatch = row({ event: "order_dispatched", partner_type: "porter", rider_name: " Ravi Kumar ", rider_phone: "+91 91234 56789" });
+  assertEquals(buildSmsVariables(dispatch), { order_id: "ELA-1001", rider_name: "Ravi Kumar", rider_phone: "9123456789" });
+  for (const missing of [{ rider_name: null }, { rider_name: " \n " }, { rider_phone: null }, { rider_phone: "invalid" }, { partner_type: null }, { order_number: " " }]) {
+    assertEquals(buildSmsVariables({ ...dispatch, ...missing }), null);
+  }
+});
+
+Deno.test("worker: missing SMS rider details or a non-dispatched status never sends", async () => {
+  const dispatch = row({ event: "order_dispatched", order_status: "shipped", partner_type: "porter", rider_name: "Ravi", rider_phone: "9123456789" });
+  for (const missing of [{ rider_name: null }, { rider_name: " " }, { rider_phone: null }, { rider_phone: "invalid" }, { partner_type: null }]) {
+    setup(LIVE, [{ ...dispatch, ...missing }], { live: true, key: true });
+    await call();
+    assertEquals(fetchCalls.length, 0);
+    assertEquals(completed[0].p_outcome, "failed");
+  }
+  for (const status of ["pending", "confirmed", "processing", "return_initiated", "return_in_transit"]) {
+    setup(LIVE, [{ ...dispatch, order_status: status }], { live: true, key: true });
+    await call();
+    assertEquals(fetchCalls.length, 0);
+    assertEquals(completed[0].p_outcome, "skipped");
+  }
+});
+
+Deno.test("worker: pending and failed payments never send either SMS event", async () => {
+  for (const payment_status of ["pending", "failed"]) {
+    for (const event of ["order_confirmed", "order_dispatched"] as const) {
+      setup(LIVE, [row({ payment_status, event, order_status: "shipped", partner_type: "porter", rider_name: "Ravi", rider_phone: "9123456789" })], { live: true, key: true });
+      await call();
+      assertEquals(fetchCalls.length, 0);
+      assertEquals(completed[0].p_outcome, "skipped");
+    }
+  }
+});
+
+Deno.test("worker: WhatsApp positional mappings and missing-name fallback remain unchanged", async () => {
+  setup({ ...LIVE, whatsapp: { enabled: true, integrated_number: "9000000009", confirmation_template: "wa-c", dispatch_template: "wa-d" } }, [
+    row({ channel: "whatsapp" }),
+    row({ id: "n2", channel: "whatsapp", event: "order_dispatched", order_status: "shipped", partner_type: "porter", rider_name: null, rider_phone: "9123456789" }),
+  ], { live: true, key: true });
+  await call();
+  assertEquals(fetchCalls.length, 2);
+  assertEquals(fetchCalls[0].body, msg91WhatsAppBody("9000000009", "wa-c", "en", "9876543210", ["ELA-1001", "250"]));
+  assertEquals(fetchCalls[1].body, msg91WhatsAppBody("9000000009", "wa-d", "en", "9876543210", ["ELA-1001", "Porter", "our delivery partner", "9123456789"]));
+});
+
+Deno.test("worker: a completed claim is not sent again on the next poll", async () => {
+  setup(LIVE, [row()], { live: true, key: true });
+  await call();
+  await call();
+  assertEquals(fetchCalls.length, 1);
+  assertEquals(completed.length, 1);
+});
+
+Deno.test("dispatch SMS: past and exactly-now timestamps are eligible", async () => {
+  const now = Date.parse("2026-11-16T12:00:00Z");
+  const originalNow = Date.now;
+  Date.now = () => now;
+  try {
+    for (const time of [now - 1, now]) {
+      setup(LIVE, [row({ event: "order_dispatched", order_status: "shipped", partner_type: "porter", rider_name: "Ravi", rider_phone: "9123456789" })], { live: true, key: true });
+      db.tables.order_dispatches[0].dispatched_at = new Date(time).toISOString();
+      await call();
+      assertEquals(fetchCalls.length, 1);
+      assertEquals(completed[0].p_outcome, "sent");
+    }
+  } finally { Date.now = originalNow; }
+});
+
+Deno.test("dispatch SMS: future time defers same row without retry exhaustion, then sends once when due", async () => {
+  let now = Date.parse("2026-11-16T12:00:00Z");
+  const due = now + 24 * 60 * 60 * 1000;
+  const originalNow = Date.now;
+  Date.now = () => now;
+  try {
+    const dispatch = row({ event: "order_dispatched", order_status: "shipped", partner_type: "porter", rider_name: "Ravi", rider_phone: "9123456789", attempts: 6 });
+    setup(LIVE, [dispatch], { live: true, key: true });
+    db.tables.order_dispatches[0].dispatched_at = new Date(due).toISOString();
+    await call();
+    assertEquals(fetchCalls.length, 0);
+    assertEquals(completed.length, 0);
+    const queued = db.tables.order_notifications[0];
+    assertEquals([queued.id, queued.seq, queued.status, queued.attempts, queued.locked_at], [dispatch.id, 1, "queued", 5, null]);
+    assertEquals(queued.next_attempt_at, new Date(due).toISOString());
+    assertEquals(db.tables.order_notifications.length, 1);
+    await call();
+    assertEquals(fetchCalls.length, 0);
+    now = due;
+    // Emulate the existing SQL claim returning this same row when due.
+    claimedRows = [dispatch];
+    queued.status = "sending";
+    queued.attempts = 6;
+    await call();
+    await call();
+    assertEquals(fetchCalls.length, 1);
+    assertEquals(completed.length, 1);
+    assertEquals(completed[0].p_id, dispatch.id);
+    assertEquals(completed[0].p_outcome, "sent");
+  } finally { Date.now = originalNow; }
+});
+
+Deno.test("dispatch SMS: missing or invalid actual timestamp fails closed", async () => {
+  for (const value of [null, undefined, "", "invalid", 123]) {
+    setup(LIVE, [row({ event: "order_dispatched", order_status: "shipped", partner_type: "porter", rider_name: "Ravi", rider_phone: "9123456789" })], { live: true, key: true });
+    db.tables.order_dispatches[0].dispatched_at = value;
+    await call();
+    assertEquals(fetchCalls.length, 0);
+    assertEquals(completed[0].p_outcome, "failed");
+  }
+  setup(LIVE, [row({ event: "order_dispatched", order_status: "shipped", partner_type: "porter", rider_name: "Ravi", rider_phone: "9123456789" })], { live: true, key: true });
+  db.tables.order_dispatches = [];
+  await call();
+  assertEquals(fetchCalls.length, 0);
+  assertEquals(completed[0].p_outcome, "failed");
 });
 
 Deno.test("worker: provider 503 -> retry; timeout -> unknown (never auto-resent); network error -> retry", async () => {
