@@ -136,14 +136,15 @@ serve(async (req) => {
         const { data: dispatch, error } = await supabase.from("order_dispatches")
           .select("dispatched_at").eq("order_id", row.order_id).maybeSingle();
         if (error) return { outcome: "retry", error: "Could not verify dispatch time" };
-        const dispatchTime = typeof dispatch?.dispatched_at === "string"
-          ? Date.parse(dispatch.dispatched_at) : NaN;
+        const dispatchedAt = dispatch?.dispatched_at;
+        if (typeof dispatchedAt !== "string") return { outcome: "failed", error: "Missing or invalid dispatch timestamp" };
+        const dispatchTime = Date.parse(dispatchedAt);
         if (!Number.isFinite(dispatchTime)) return { outcome: "failed", error: "Missing or invalid dispatch timestamp" };
         if (dispatchTime > Date.now()) {
           // Keep the same id/seq. Waiting for dispatch is not a provider
           // failure and must not consume its limited retry budget.
           const { error: deferError } = await supabase.from("order_notifications").update({
-            status: "queued", locked_at: null, next_attempt_at: dispatch.dispatched_at,
+            status: "queued", locked_at: null, next_attempt_at: dispatchedAt,
             attempts: Math.max(0, row.attempts - 1),
             last_error: "Waiting for scheduled dispatch time", updated_at: new Date().toISOString(),
           }).eq("id", row.id).eq("status", "sending").eq("attempts", row.attempts);
