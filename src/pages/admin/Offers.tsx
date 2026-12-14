@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Gift, Info, Pencil, Plus, Trash2 } from "lucide-react";
+import { BarChart3, CalendarClock, Gift, Info, Pencil, Plus, Power, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { AdminLayout } from "@/components/admin/AdminLayout";
@@ -9,7 +9,6 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -34,6 +33,19 @@ import {
 } from "@/lib/offers";
 
 const OFFERS_KEY = ["admin-offers"] as const;
+
+interface OfferStats {
+  offer_id: string;
+  orders: number;
+  customers: number;
+  units: number;
+  revenue: number;
+  savings: number;
+  units_today: number;
+  held_units: number;
+}
+
+const inr = (n: number) => `₹${Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 const PAGE = 1000;
 
 const statusTone: Record<OfferStatus, string> = {
@@ -51,6 +63,8 @@ function friendlyError(message: string): string {
   if (m.includes("offers_min_cart_value")) return "Enter the minimum cart amount.";
   if (m.includes("offer_price_check")) return "Each offer price must be above ₹0.";
   if (m.includes("offer_items_once")) return "The same product is listed twice.";
+  if (m.includes("offers_banner_image_url_valid")) return "Upload the banner image again.";
+  if (m.includes("could not find the function") || m.includes("schema cache")) return "This needs the latest offers database update.";
   if (m.includes("row-level security") || m.includes("permission denied")) return "Only a super admin can manage offers.";
   return message;
 }
@@ -71,6 +85,7 @@ export default function Offers() {
   const [tab, setTab] = useState<OfferKind>("cart_unlock");
   const [editing, setEditing] = useState<OfferForm | null>(null);
   const [deleting, setDeleting] = useState<OfferRow | null>(null);
+  const [confirmMaster, setConfirmMaster] = useState<boolean | null>(null);
 
   const { data: offers = [], isLoading } = useQuery({
     queryKey: OFFERS_KEY,
@@ -108,6 +123,32 @@ export default function Offers() {
       const { data } = await supabase.from("platform_settings").select("value").eq("key", "offers_settings").maybeSingle();
       return (data?.value as { enabled?: boolean } | null)?.enabled === true;
     },
+  });
+
+  // Usage per offer (Stage C). Absent until that migration is applied.
+  const { data: statsById } = useQuery({
+    queryKey: [...OFFERS_KEY, "stats"],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("admin_offer_stats");
+      if (error) return new Map<string, OfferStats>();
+      return new Map(((data ?? []) as unknown as OfferStats[]).map((r) => [r.offer_id, r]));
+    },
+    refetchInterval: 60 * 1000,
+  });
+
+  const setMaster = useMutation({
+    mutationFn: async (enabled: boolean) => {
+      const { error } = await supabase.rpc("admin_set_offers_enabled", { p_enabled: enabled });
+      if (error) throw error;
+    },
+    onSuccess: (_d, enabled) => {
+      toast.success(enabled ? "Customers can now see and use live offers" : "Offers are hidden from customers");
+      setConfirmMaster(null);
+      queryClient.invalidateQueries({ queryKey: ["platform-settings", "offers_settings"] });
+      queryClient.invalidateQueries({ queryKey: ["offers-settings"] });
+      queryClient.invalidateQueries({ queryKey: ["active-offers"] });
+    },
+    onError: (e: Error) => { setConfirmMaster(null); toast.error(friendlyError(e.message)); },
   });
 
   const productsById = useMemo(() => new Map((catalog?.products ?? []).map((p) => [p.id, p])), [catalog]);
@@ -187,6 +228,7 @@ export default function Offers() {
       customer_limit_period: o.customer_limit_period,
       total_units_cap: o.total_units_cap != null ? String(o.total_units_cap) : "",
       audience: o.audience,
+      banner_image_url: o.banner_image_url ?? "",
       items: formItems,
     });
   };
@@ -203,15 +245,30 @@ export default function Offers() {
           <p className="text-sm text-muted-foreground sm:text-base">Set up ₹9 offers, festival prices and daily deals.</p>
         </div>
 
-        {!masterOn && (
-          <Alert>
-            <Info className="h-4 w-4" />
-            <AlertDescription>
-              Customers don't see offers yet. You can prepare and schedule them now. They will start showing once
-              checkout support for offers is released and switched on.
-            </AlertDescription>
-          </Alert>
-        )}
+        <Card className={masterOn ? "border-green-300 dark:border-green-800" : ""}>
+          <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <Power className={`mt-0.5 h-5 w-5 shrink-0 ${masterOn ? "text-green-600" : "text-muted-foreground"}`} />
+              <div>
+                <p className="font-semibold">Offers for customers: {masterOn ? "On" : "Off"}</p>
+                <p className="text-sm text-muted-foreground">
+                  {masterOn
+                    ? "Live offers show on the website and app, and checkout charges the offer prices."
+                    : "Customers don't see any offer and pay normal prices. Prepare and schedule offers now; switch this on when you're ready."}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 self-end sm:self-auto">
+              <span className="text-xs text-muted-foreground">{masterOn ? "On" : "Off"}</span>
+              <Switch
+                aria-label={masterOn ? "Switch offers off for customers" : "Switch offers on for customers"}
+                checked={masterOn}
+                disabled={setMaster.isPending}
+                onCheckedChange={(c) => setConfirmMaster(c)}
+              />
+            </div>
+          </CardContent>
+        </Card>
 
         <Tabs value={tab} onValueChange={(v) => setTab(v as OfferKind)}>
           <TabsList className="grid h-auto w-full grid-cols-3 sm:inline-flex sm:w-auto">
@@ -225,7 +282,16 @@ export default function Offers() {
             return (
               <TabsContent key={k} value={k} className="space-y-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-sm text-muted-foreground">{KIND_CONFIG[k].help}</p>
+                  <div className="space-y-1">
+                    <p className="text-sm text-muted-foreground">{KIND_CONFIG[k].help}</p>
+                    {k === "cart_unlock" && (
+                      <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        Across all ₹9 offers together, a customer gets at most 1 ₹9 item per order and 1 per day. Coupons never
+                        discount ₹9 items, and ₹9 items don't count toward the minimum cart amount.
+                      </p>
+                    )}
+                  </div>
                   <Button className="w-full shrink-0 sm:w-auto" onClick={() => setEditing(emptyOfferForm(k))} disabled={!catalog}>
                     <Plus className="mr-2 h-4 w-4" /> {KIND_CONFIG[k].newLabel}
                   </Button>
@@ -274,6 +340,26 @@ export default function Offers() {
                                 {its.length === 0 ? "No products yet" : `${its.length} product${its.length > 1 ? "s" : ""}: ${names.join(", ")}${its.length > 3 ? ", …" : ""}`}
                               </p>
                             </div>
+                            {(() => {
+                              const st = statsById?.get(o.id);
+                              if (!st) return null;
+                              const left = o.total_units_cap != null ? Math.max(o.total_units_cap - st.units - st.held_units, 0) : null;
+                              return (
+                                <div className="rounded-md bg-muted/50 p-2.5 text-xs">
+                                  <p className="mb-1 flex items-center gap-1 font-semibold"><BarChart3 className="h-3.5 w-3.5" /> Usage (paid orders, not cancelled)</p>
+                                  <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 sm:grid-cols-3">
+                                    <span>Sold: <strong>{st.units}</strong></span>
+                                    <span>Today: <strong>{st.units_today}</strong></span>
+                                    <span>Orders: <strong>{st.orders}</strong></span>
+                                    <span>Customers: <strong>{st.customers}</strong></span>
+                                    <span>Sales: <strong>{inr(st.revenue)}</strong></span>
+                                    <span>Discount given: <strong>{inr(st.savings)}</strong></span>
+                                    {st.held_units > 0 && <span>In checkout now: <strong>{st.held_units}</strong></span>}
+                                    {left != null && <span>Left: <strong>{left}</strong> of {o.total_units_cap}</span>}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                             <div className="flex gap-2">
                               <Button size="sm" variant="outline" onClick={() => openEdit(o)} disabled={!catalog}>
                                 <Pencil className="mr-1 h-3 w-3" /> Edit
@@ -305,6 +391,25 @@ export default function Offers() {
           onSave={(f) => save.mutate(f)}
         />
       )}
+
+      <AlertDialog open={confirmMaster !== null} onOpenChange={(o) => { if (!o && !setMaster.isPending) setConfirmMaster(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmMaster ? "Switch offers on for customers?" : "Switch offers off for customers?"}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmMaster
+                ? "Every offer that is switched on and inside its dates will show on the website and app straight away, and checkout will charge the offer prices."
+                : "Customers stop seeing offers and pay normal prices from now on. Payments already in progress keep the price they were shown."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={setMaster.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction disabled={setMaster.isPending} onClick={(e) => { e.preventDefault(); if (confirmMaster !== null) setMaster.mutate(confirmMaster); }}>
+              {confirmMaster ? "Switch on" : "Switch off"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={!!deleting} onOpenChange={(o) => { if (!o) setDeleting(null); }}>
         <AlertDialogContent>

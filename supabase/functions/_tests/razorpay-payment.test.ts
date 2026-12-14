@@ -302,3 +302,84 @@ Deno.test("a confirmed map pin in the shipping address reaches quote_checkout an
   assert(res.success);
   assertEquals((placed[0].p_payload as { shipping_address: unknown }).shipping_address, pinned);
 });
+
+// ---- offers (Stage B) -------------------------------------------------------
+
+Deno.test("offers: the server's offer_quote_id is kept with the payment and reaches place_paid_order", async () => {
+  setup();
+  stubPlace();
+  const alice = seedUser(ALICE);
+  db.rpcs.quote_checkout = (args) => {
+    quoteCalls.push(args);
+    return { data: { success: true, total_amount: 359, offer_quote_id: "6f000000-0000-0000-0000-000000000001", offer_lines: [{ units: 1 }] }, error: null };
+  };
+  const address = { address_line1: "12 MG Road", city: "Kochi", apply_offers: true };
+  const r = await createOrder(memberBody({ attemptContext: { purpose: "member_order", checkout: { ...cart(), shipping_address: address } } }), `Bearer at-${alice.id}`);
+  assertEquals(r.status, 200);
+  assertEquals(r.body.amount, 35900);
+  assertEquals(quoteCalls[0].p_shipping_address, address); // the quote sees the checkout as sent
+  const row = db.tables.payment_attempts[0] as { checkout_payload: { shipping_address: unknown }; expected_amount: number };
+  assertEquals(row.checkout_payload.shipping_address, { ...address, offer_quote_id: "6f000000-0000-0000-0000-000000000001" });
+  assertEquals(row.expected_amount, 359);
+
+  const res = await settlePayment(createClient("", ""), {
+    razorpayPaymentId: "pay_offer", razorpayOrderId: "order_T1", capturedAmountPaise: 35900, purpose: "member_order",
+  });
+  assert(res.success);
+  assertEquals((placed[0].p_payload as { shipping_address: { offer_quote_id: string } }).shipping_address.offer_quote_id, "6f000000-0000-0000-0000-000000000001");
+});
+
+Deno.test("offers: an offer_quote_id sent by the browser is dropped, never quoted or stored", async () => {
+  setup();
+  const alice = seedUser(ALICE);
+  const forged = { address_line1: "12 MG Road", apply_offers: true, offer_quote_id: "6f000000-0000-0000-0000-0000000000ff" };
+  const r = await createOrder(memberBody({ attemptContext: { purpose: "member_order", checkout: { ...cart(), shipping_address: forged } } }), `Bearer at-${alice.id}`);
+  assertEquals(r.status, 200);
+  assertEquals(quoteCalls[0].p_shipping_address, { address_line1: "12 MG Road", apply_offers: true });
+  const row = db.tables.payment_attempts[0] as { checkout_payload: { shipping_address: Record<string, unknown> } };
+  assertFalse("offer_quote_id" in row.checkout_payload.shipping_address);
+});
+
+// ---- offers (Stage C): the total shown on screen must be the total charged ----
+
+Deno.test("offers: expected_total equal to the server quote -> payment starts at the quoted amount", async () => {
+  setup();
+  const alice = seedUser(ALICE);
+  const r = await createOrder(memberBody({ attemptContext: { purpose: "member_order", checkout: { ...cart(), expected_total: 1090 } } }), `Bearer at-${alice.id}`);
+  assertEquals(r.status, 200);
+  assertEquals(r.body.amount, 109000);
+  assertEquals(razorpayOrders.length, 1);
+  const row = db.tables.payment_attempts[0] as { checkout_payload: Record<string, unknown> };
+  assertFalse("expected_total" in row.checkout_payload); // never stored with the order
+});
+
+Deno.test("offers: expected_total different from the server quote -> PRICE_CHANGED, no Razorpay order, nothing saved", async () => {
+  setup();
+  const alice = seedUser(ALICE);
+  const r = await createOrder(memberBody({ amount: 100, attemptContext: { purpose: "member_order", checkout: { ...cart(), expected_total: 1081 } } }), `Bearer at-${alice.id}`);
+  assertEquals(r.status, 409);
+  assertEquals(r.body.code, "PRICE_CHANGED");
+  assertEquals(r.body.total_amount, 1090);
+  assertEquals(razorpayOrders.length, 0);
+  assertEquals((db.tables.payment_attempts ?? []).length, 0);
+});
+
+Deno.test("offers: without expected_total (older app builds) the browser amount is ignored as before", async () => {
+  setup();
+  const alice = seedUser(ALICE);
+  for (const expected_total of [undefined, null, "1", Number.NaN]) {
+    razorpayOrders.length = 0;
+    const r = await createOrder(memberBody({ amount: 1, attemptContext: { purpose: "member_order", checkout: { ...cart(), expected_total } } }), `Bearer at-${alice.id}`);
+    assertEquals(r.status, 200);
+    assertEquals(r.body.amount, 109000);
+  }
+});
+
+Deno.test("offers: with offers off the quote has no offer_quote_id and the stored checkout is unchanged", async () => {
+  setup();
+  const alice = seedUser(ALICE);
+  const r = await createOrder(memberBody(), `Bearer at-${alice.id}`);
+  assertEquals(r.status, 200);
+  const row = db.tables.payment_attempts[0] as { checkout_payload: { shipping_address: unknown } };
+  assertEquals(row.checkout_payload.shipping_address, { city: "Kochi" });
+});

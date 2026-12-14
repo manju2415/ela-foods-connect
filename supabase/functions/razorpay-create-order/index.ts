@@ -61,9 +61,13 @@ serve(async (req) => {
       memberUserId = userData.user.id;
       const c = (attemptContext as any)?.checkout;
       if (!c || !Array.isArray(c.items) || c.items.length === 0) return json({ error: "Your cart is empty." }, 400);
+      // offer_quote_id is set below by the server only, never taken from the browser.
+      const isPlainAddress = !!c.shipping_address && typeof c.shipping_address === "object" && !Array.isArray(c.shipping_address);
+      const { offer_quote_id: _clientQuoteId, ...strippedAddress } = isPlainAddress ? c.shipping_address : {};
+      const shippingAddress = isPlainAddress ? strippedAddress : c.shipping_address ?? {};
       checkoutPayload = {
         items: c.items.map((i: any) => ({ product_id: i.product_id, variant_id: i.variant_id ?? null, quantity: Number(i.quantity) })),
-        shipping_address: c.shipping_address ?? {},
+        shipping_address: shippingAddress,
         fulfillment_type: c.fulfillment_type === "store_pickup" ? "store_pickup" : "delivery",
         pickup_store_id: c.pickup_store_id ?? null,
         coupon_code: c.coupon_code ?? null,
@@ -85,6 +89,25 @@ serve(async (req) => {
       if (quoteErr || !quote?.success) return json({ error: quote?.error || "Could not check your cart. Please try again." }, 400);
       chargeAmount = Number(quote.total_amount);
       if (!(chargeAmount > 0)) return json({ error: "Nothing to pay online", code: "NO_ONLINE_AMOUNT" }, 400);
+      // Offers: a checkout that showed the customer a server-priced total sends
+      // it as expected_total; if the server's price is different now (an offer
+      // ended, a limit was used up), stop before any payment so the customer
+      // can review the new total. Older app builds don't send it: unchanged.
+      const expectedTotal = c.expected_total;
+      if (typeof expectedTotal === "number" && Number.isFinite(expectedTotal)
+          && Math.round(expectedTotal * 100) !== Math.round(chargeAmount * 100)) {
+        return json({
+          error: `Your order total changed to ₹${chargeAmount.toFixed(2)}. Please review it and pay again.`,
+          code: "PRICE_CHANGED",
+          total_amount: chargeAmount,
+        }, 409);
+      }
+      // Offers: keep the server's offer pricing decision with this payment, so
+      // the order created after payment uses exactly the prices charged even if
+      // an offer ends or changes meanwhile. Only present when offers are on.
+      if (typeof quote.offer_quote_id === "string" && quote.offer_quote_id) {
+        checkoutPayload.shipping_address = { ...shippingAddress, offer_quote_id: quote.offer_quote_id };
+      }
     }
 
     // Registration switched off by super admin: no new registration fees are

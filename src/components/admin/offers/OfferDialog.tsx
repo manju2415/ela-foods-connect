@@ -1,5 +1,8 @@
 import { useMemo, useState } from "react";
-import { Loader2, Plus, Search, Trash2 } from "lucide-react";
+import { ImagePlus, Loader2, Plus, Search, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
+import { supabase } from "@/integrations/supabase/client";
+import { compressImage } from "@/utils/imageCompression";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -42,6 +45,55 @@ const rupees = (n: number) => `₹${Number(n).toLocaleString("en-IN", { maximumF
 
 function FieldError({ message }: { message?: string }) {
   return message ? <p className="text-xs text-destructive">{message}</p> : null;
+}
+
+/** Banner / artwork for an offer, stored in the existing product-images bucket. */
+function BannerField({ value, onChange, error }: { value: string; onChange: (url: string) => void; error?: string }) {
+  const [uploading, setUploading] = useState(false);
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Choose an image file");
+      return;
+    }
+    setUploading(true);
+    try {
+      const compressed = await compressImage(file, { maxWidthOrHeight: 2560 });
+      const ext = compressed.name.split(".").pop() || "jpg";
+      const fileName = `offer-${crypto.randomUUID()}.${ext}`;
+      const { error: upErr } = await supabase.storage.from("product-images").upload(fileName, compressed);
+      if (upErr) throw upErr;
+      onChange(supabase.storage.from("product-images").getPublicUrl(fileName).data.publicUrl);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not upload the image");
+    } finally {
+      setUploading(false);
+    }
+  };
+  return (
+    <div className="space-y-1">
+      <Label htmlFor="offer-banner">Banner image (optional)</Label>
+      {value ? (
+        <div className="relative overflow-hidden rounded-md border">
+          <img src={value} alt="Offer banner" className="max-h-40 w-full object-cover" />
+          <Button type="button" size="icon" variant="secondary" className="absolute right-2 top-2 h-7 w-7" onClick={() => onChange("")} aria-label="Remove banner image">
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+      ) : (
+        <label
+          htmlFor="offer-banner"
+          className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed p-4 text-sm text-muted-foreground hover:bg-muted/40"
+        >
+          {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
+          {uploading ? "Uploading…" : "Upload a wide image (shown above the offer's products)"}
+        </label>
+      )}
+      <input id="offer-banner" type="file" accept="image/*" className="sr-only" disabled={uploading}
+        onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+      <FieldError message={error} />
+    </div>
+  );
 }
 
 /** Search the catalog and add a product, or one of its options. */
@@ -174,6 +226,9 @@ export function OfferDialog({
             <Textarea id="offer-desc" rows={2} maxLength={300} value={form.description} onChange={(e) => set("description", e.target.value)} />
             <FieldError message={show("description")} />
           </div>
+          {form.kind !== "cart_unlock" && (
+            <BannerField value={form.banner_image_url} onChange={(url) => set("banner_image_url", url)} error={show("banner_image_url")} />
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1">

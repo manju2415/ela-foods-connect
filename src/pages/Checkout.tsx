@@ -29,6 +29,8 @@ import { useShippingSettings } from "@/hooks/useShippingSettings";
 import { Capacitor } from "@capacitor/core";
 import { hapticSuccess } from "@/lib/haptics";
 import { useStorePickupStockMap } from "@/hooks/useStorePickupStock";
+import { useOffersSettings } from "@/hooks/useOffers";
+import { lineTotal, offerUnitsByLine, regularSubtotal, type OfferLine } from "@/lib/offers";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertDialog,
@@ -65,6 +67,19 @@ interface Address {
   latitude?: number | null;
   longitude?: number | null;
   location_confirmed_at?: string | null;
+}
+
+/** preview_checkout: the server's own pricing of this checkout (a dry run). */
+interface CheckoutPreview {
+  success: boolean;
+  error?: string;
+  subtotal?: number;
+  discount_amount?: number;
+  shipping_amount?: number;
+  total_amount?: number;
+  wallet_used?: number;
+  offer_lines?: OfferLine[];
+  offer_savings?: number;
 }
 
 interface WalletData {
@@ -348,7 +363,7 @@ const Checkout = () => {
       return;
     }
 
-    if (data.min_order_amount && effectiveTotalPrice < data.min_order_amount) {
+    if (data.min_order_amount && couponBase < data.min_order_amount) {
       setCouponError(`Minimum order amount is ₹${data.min_order_amount}`);
       setCouponLoading(false);
       return;
@@ -420,6 +435,46 @@ const Checkout = () => {
     return Math.min(discount, effectiveTotalPrice);
   };
 
+  // Offers: while switched on, the totals shown come from the server's own
+  // pricing of this exact checkout (preview_checkout, a dry run that saves
+  // nothing), and the payment is only started for that same total. With
+  // offers off, nothing below is used and the page works exactly as before.
+  const { enabled: offersOn } = useOffersSettings();
+  const previewItems = items.map((item) => ({ product_id: item.product_id, variant_id: item.variant_id || null, quantity: item.quantity }));
+  const previewAddressBase = fulfillmentType === "delivery" ? addresses.find((address) => address.id === selectedAddressId) : null;
+  // Before an address is chosen, price as a plain home delivery (the fee doesn't depend on the address).
+  const previewAddress = fulfillmentType === "store_pickup"
+    ? { apply_offers: true }
+    : previewAddressBase
+      ? { ...previewAddressBase, ...(isExpress ? { delivery_type: "express" } : {}), apply_offers: true }
+      : { address_line1: "-", apply_offers: true };
+  const offerPreviewQuery = useQuery({
+    queryKey: ["checkout-offer-preview", user?.id ?? null, JSON.stringify([previewItems, previewAddress, fulfillmentType, pickupStoreId, appliedCoupon?.code ?? null, useWallet])],
+    queryFn: async (): Promise<CheckoutPreview> => {
+      const { data, error } = await supabase.rpc("preview_checkout", {
+        p_items: previewItems,
+        p_shipping_address: previewAddress,
+        p_fulfillment_type: fulfillmentType,
+        p_pickup_store_id: fulfillmentType === "store_pickup" ? pickupStoreId ?? undefined : undefined,
+        p_coupon_code: appliedCoupon?.code || undefined,
+        p_use_wallet: useWallet,
+      });
+      if (error) throw error;
+      return (data ?? { success: false }) as unknown as CheckoutPreview;
+    },
+    enabled: offersOn && !!user && items.length > 0 && !orderPlaced,
+    staleTime: 10 * 1000,
+    placeholderData: (prev) => prev,
+    retry: 1,
+  });
+  const offerPreview = offersOn ? offerPreviewQuery.data : undefined;
+  const serverTotals = offerPreview?.success && typeof offerPreview.total_amount === "number" ? offerPreview : null;
+  const offerPreviewError = offersOn && offerPreview && !offerPreview.success ? offerPreview.error : null;
+  const checkingPrices = offersOn && offerPreviewQuery.isFetching;
+  // Coupon minimums count regular-priced items only (offer items never count).
+  const couponBase = serverTotals ? regularSubtotal(Number(serverTotals.subtotal), serverTotals.offer_lines) : effectiveTotalPrice;
+  const offerLinesByLine = offerUnitsByLine(serverTotals?.offer_lines);
+
   const handlePlaceOrder = async () => {
     if (stockIssues.length > 0) {
       setShowStockDialog(true);
@@ -454,11 +509,13 @@ const Checkout = () => {
 
     const selectedAddress = fulfillmentType === "delivery" ? addresses.find((address) => address.id === selectedAddressId) : null;
     const selectedStore = fulfillmentType === "store_pickup" ? pickupStores.find((store) => store.id === pickupStoreId) : null;
-    const shippingAddress = selectedStore ? {
+    const baseShippingAddress = selectedStore ? {
       full_name: "Store Pickup", phone: selectedStore.phone || "", address_line1: selectedStore.address_line1,
       address_line2: selectedStore.address_line2, city: selectedStore.city, state: selectedStore.state,
       postal_code: selectedStore.postal_code, country: "India", email: validEmail,
     } : selectedAddress ? { ...selectedAddress, email: validEmail, ...(isExpress ? { delivery_type: "express" } : {}) } : {};
+    // Offers: ask the server to apply live offers (it ignores this while they're off).
+    const shippingAddress = offersOn ? { ...baseShippingAddress, apply_offers: true } : baseShippingAddress;
 
     setPlacing(true);
     const cartItems = items.map((item) => ({ product_id: item.product_id, variant_id: item.variant_id || null, quantity: item.quantity }));
@@ -502,6 +559,9 @@ const Checkout = () => {
               use_wallet: useWallet,
               preferred_delivery_date: deliveryDate,
               preferred_delivery_slot_id: deliverySlotId,
+              // Offers: the total on screen came from the server; refuse to start
+              // a payment for any other amount (razorpay-create-order checks it).
+              ...(serverTotals ? { expected_total: finalAmount } : {}),
             },
           },
           prefill: { name: selectedAddress?.full_name || user.user_metadata?.full_name || "", contact: selectedAddress?.phone || user.phone || "", email: validEmail },
@@ -535,7 +595,13 @@ const Checkout = () => {
           },
         });
       } catch (paymentError) {
-        toast({ title: "Could not start payment", description: paymentError instanceof Error ? paymentError.message : "No order was placed. Please try again.", variant: "destructive" });
+        const priceChanged = (paymentError as { code?: string } | null)?.code === "PRICE_CHANGED";
+        toast({
+          title: priceChanged ? "Your total has changed" : "Could not start payment",
+          description: paymentError instanceof Error ? paymentError.message : "No order was placed. Please try again.",
+          variant: "destructive",
+        });
+        if (offersOn) void offerPreviewQuery.refetch();
         if (isExpress) setExpressRecheck((n) => n + 1);
         await fetchData();
         setPlacing(false);
@@ -633,19 +699,23 @@ const Checkout = () => {
     return null;
   }
 
-  const discountAmount = calculateDiscount();
-  const shippingAmountDisplay = calculateShipping(effectiveTotalPrice, fulfillmentType, isExpress);
+  // Offers on: the server's figures (serverTotals). Otherwise the same
+  // browser-side figures as before.
+  const subtotalDisplay = serverTotals ? Number(serverTotals.subtotal) : effectiveTotalPrice;
+  const discountAmount = serverTotals ? Number(serverTotals.discount_amount ?? 0) : calculateDiscount();
+  const shippingAmountDisplay = serverTotals ? Number(serverTotals.shipping_amount ?? 0) : calculateShipping(effectiveTotalPrice, fulfillmentType, isExpress);
+  const offerSavings = serverTotals ? Number(serverTotals.offer_savings ?? 0) : 0;
   const purchaseOnlyBalance = wallet.purchase_only_balance;
   const withdrawableBalance = wallet.withdrawable_balance;
   const totalWalletBalance = wallet.balance;
   
   // Calculate wallet usage for display: purchase-only first, then withdrawable
-  const amountAfterDiscount = effectiveTotalPrice - discountAmount + shippingAmountDisplay;
+  const amountAfterDiscount = subtotalDisplay - discountAmount + shippingAmountDisplay;
   const purchaseOnlyUsed = useWallet ? Math.min(purchaseOnlyBalance, amountAfterDiscount) : 0;
   const remainingAfterPurchaseOnly = amountAfterDiscount - purchaseOnlyUsed;
   const withdrawableUsed = useWallet ? Math.min(withdrawableBalance, remainingAfterPurchaseOnly) : 0;
   const totalWalletUsed = purchaseOnlyUsed + withdrawableUsed;
-  const finalAmount = amountAfterDiscount - totalWalletUsed;
+  const finalAmount = serverTotals ? Number(serverTotals.total_amount) : amountAfterDiscount - totalWalletUsed;
 
   // Shared by the in-page button and the installed app's sticky pay bar.
   // Stock problems don't disable the button: tapping it explains which item
@@ -655,12 +725,12 @@ const Checkout = () => {
     : fulfillmentType === "delivery"
       ? !selectedAddressId ? "Add or select a delivery address to place your order." : null
       : !pickupStoreId ? "Select a pickup store to place your order." : null;
-  const payDisabled = placing || fixingStock || !!payBlockedReason;
+  const payDisabled = placing || fixingStock || !!payBlockedReason || checkingPrices;
   const stockNotice = stockIssues.length > 0
     ? `${stockIssues.map(({ item }) => item.product.name).join(", ")} ${stockIssues.length > 1 ? "are" : "is"} not available in the quantity you selected. Tap Place Order to remove ${stockIssues.length > 1 ? "them" : "it"} and continue.`
     : null;
   const payHint = stockNotice || (placing ? null : payBlockedReason);
-  const payLabel = placing ? "Processing..." : finalAmount > 0 ? `Pay ₹${finalAmount.toFixed(2)} & Place Order` : "Place Order";
+  const payLabel = placing ? "Processing..." : checkingPrices ? "Checking prices..." : finalAmount > 0 ? `Pay ₹${finalAmount.toFixed(2)} & Place Order` : "Place Order";
 
   return (
     <div className="min-h-screen bg-background">
@@ -1013,7 +1083,7 @@ const Checkout = () => {
               <CardContent className="space-y-4">
                 {/* Items */}
                 <div className="space-y-3 max-h-60 overflow-y-auto">
-                  {items.map((item) => (
+                  {items.map((item, idx) => (
                     <div key={item.id} className="flex gap-3">
                       <img
                         src={item.product.images?.[0] || "/placeholder.svg"}
@@ -1035,11 +1105,26 @@ const Checkout = () => {
                             </p>
                           );
                         })()}
-                        <p className="text-sm font-semibold">
-                          ₹{((memberPricing
+                        {(() => {
+                          const unit = memberPricing
                             ? (item.variant ? (item.variant.member_price ?? item.variant.price) : (item.product.member_price || item.product.price))
-                            : (item.variant?.price ?? item.product.price)) * item.quantity).toFixed(2)}
-                        </p>
+                            : (item.variant?.price ?? item.product.price);
+                          const offerLines = offerLinesByLine.get(idx + 1);
+                          if (!offerLines?.length) {
+                            return <p className="text-sm font-semibold">₹{(unit * item.quantity).toFixed(2)}</p>;
+                          }
+                          return (
+                            <>
+                              <p className="text-sm font-semibold">
+                                ₹{lineTotal(item.quantity, Number(unit), offerLines).toFixed(2)}{" "}
+                                <span className="text-xs font-normal text-muted-foreground line-through">₹{(unit * item.quantity).toFixed(2)}</span>
+                              </p>
+                              <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                                {offerLines.map((l) => `${l.units} × ₹${Number(l.unit_price)} offer price`).join(" + ")}
+                              </p>
+                            </>
+                          );
+                        })()}
                       </div>
                     </div>
                   ))}
@@ -1050,21 +1135,21 @@ const Checkout = () => {
                 {/* Pricing */}
                 <div className="space-y-2">
                 {(() => {
-                  const discountAmount = calculateDiscount();
-                  const shippingAmount = calculateShipping(effectiveTotalPrice, fulfillmentType, isExpress);
-                  const amountAfterDiscount = effectiveTotalPrice - discountAmount + shippingAmount;
-                  const purchaseOnlyUsed = useWallet ? Math.min(wallet.purchase_only_balance, amountAfterDiscount) : 0;
-                  const remainingAfterPurchaseOnly = amountAfterDiscount - purchaseOnlyUsed;
-                  const withdrawableUsed = useWallet ? Math.min(wallet.withdrawable_balance, remainingAfterPurchaseOnly) : 0;
-                  const totalWalletUsed = purchaseOnlyUsed + withdrawableUsed;
-                  const finalAmount = amountAfterDiscount - totalWalletUsed;
+                  // Same figures as the pay button (server-priced while offers are on).
+                  const shippingAmount = shippingAmountDisplay;
 
                   return (
                     <>
                       <div className="flex justify-between text-sm">
                         <span className="text-muted-foreground">Subtotal</span>
-                        <span>₹{effectiveTotalPrice.toFixed(2)}</span>
+                        <span>₹{subtotalDisplay.toFixed(2)}</span>
                       </div>
+                      {offerSavings > 0 && (
+                        <div className="flex justify-between text-sm text-rose-700 dark:text-rose-300">
+                          <span>Offer savings (included)</span>
+                          <span>₹{offerSavings.toFixed(2)}</span>
+                        </div>
+                      )}
                       <div className="flex justify-between text-sm">
                         <span className="text-muted-foreground">Delivery</span>
                         {shippingAmount === 0 ? (
@@ -1105,6 +1190,11 @@ const Checkout = () => {
                 })()}
                 </div>
 
+                {offerPreviewError && (
+                  <p className="text-xs text-muted-foreground text-center">
+                    Couldn't confirm offer prices: {offerPreviewError}. The final amount is checked before payment.
+                  </p>
+                )}
                 {!isNativeApp && payHint && (
                   <p className="text-sm text-destructive text-center">{payHint}</p>
                 )}

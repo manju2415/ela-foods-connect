@@ -32,6 +32,7 @@ import { toast } from "sonner";
 import { buildVariantOptions, type GroupableProduct, type GroupableVariant } from "@/lib/variantOptions";
 import { isNewArrival } from "@/utils/isNewArrival";
 import { useStorePickupStockMap } from "@/hooks/useStorePickupStock";
+import { ProductOfferNote } from "@/components/offers/ProductOfferNote";
 
 
 interface Product {
@@ -490,6 +491,8 @@ export default function ProductDetail() {
               </div>
 
               <div className="space-y-3">
+                {/* Live offer for the chosen product / pack (nothing while offers are off). */}
+                <ProductOfferNote productId={activeOption?.productId || product.id} variantId={activeOption?.variantId || null} />
                 {/* MRP Price */}
                 <div className="flex items-baseline gap-3">
                   <span className={`font-bold ${memberPricing ? 'text-xl text-muted-foreground line-through' : 'text-3xl'}`}>

@@ -19,6 +19,7 @@ import elaLogo from "@/assets/ela-foods-logo.png";
 import { Capacitor } from "@capacitor/core";
 import { AppTopBar } from "@/components/mobile/AppTopBar";
 import { ProductSearchSuggestions } from "@/components/ProductSearchSuggestions";
+import { useOffersSettings } from "@/hooks/useOffers";
 
 const WebsiteHeader = () => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -29,10 +30,13 @@ const WebsiteHeader = () => {
   const { totalItems } = useCart();
   const navigate = useNavigate();
   const location = useLocation();
+  const { enabled: offersOn } = useOffersSettings();
 
   const navLinks = [
     { name: "Home", href: "/shop" },
     { name: "Products", href: "/products" },
+    // Offers: only while the master switch is on.
+    ...(offersOn ? [{ name: "Offers", href: "/offers" }] : []),
     { name: "Categories", href: "/categories" },
     { name: "Stores", href: "/stores" },
     { name: "About", href: "/about" },

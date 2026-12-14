@@ -43,7 +43,9 @@ interface OrderItem {
   product_name: string;
   product_price: number;
   quantity: number;
-  total_price: number;
+  total_price: number;  // Offers: set on rows charged at an offer price.
+  offer_id?: string | null;
+  regular_price?: number | null;
 }
 
 export default function CustomerOrderDetailPage() {
@@ -190,7 +192,7 @@ export default function CustomerOrderDetailPage() {
                   {orderItems.map((item) => (
                     <div key={item.id} className="flex justify-between items-start">
                       <div className="flex-1">
-                        <p className="font-medium">{item.product_name}</p>
+                        <p className="font-medium">{item.product_name}{item.offer_id && <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-900/40 dark:text-rose-200">Offer price{item.regular_price ? ` (was ₹${Number(item.regular_price).toFixed(2)})` : ""}</span>}</p>
                         <p className="text-sm text-muted-foreground">
                           ₹{item.product_price} × {item.quantity}
                         </p>

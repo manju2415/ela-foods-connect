@@ -11,6 +11,7 @@ import { useCart } from "@/contexts/CartContext";
 import { useWishlist } from "@/contexts/WishlistContext";
 import { supabase } from "@/integrations/supabase/client";
 import type { VariantOption } from "@/lib/variantOptions";
+import { OfferChip } from "@/components/offers/OfferChip";
 
 interface ProductCardProps {
   id: string;
@@ -217,6 +218,8 @@ const ProductCard = ({
         </Link>
 
         <div className="flex min-h-[19px] flex-wrap items-start gap-1">
+          {/* Live offer for this product / pack (nothing while offers are off). */}
+          <OfferChip productId={activeOption?.productId ?? id} variantId={activeOption?.variantId ?? null} byOption={!!activeOption} />
           {isNewArrival && (
             <span className="inline-flex items-center gap-0.5 rounded-full bg-blue-100 px-1.5 py-0.5 text-[9px] font-semibold text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">
               <Sparkles className="h-2.5 w-2.5" />

@@ -7,6 +7,7 @@ import WhyChooseUs from "@/components/WhyChooseUs";
 import ReferralBanner from "@/components/ReferralBanner";
 import Newsletter from "@/components/Newsletter";
 import { AdvertisementBanner } from "@/components/AdvertisementBanner";
+import { HomepageOffers } from "@/components/offers/OfferSections";
 import { AppHome } from "@/components/mobile/AppHome";
 import { Capacitor } from "@capacitor/core";
 
@@ -26,6 +27,7 @@ const Index = ({ hideChrome = false }: IndexProps) => {
           <>
             <HeroSection />
             <AdvertisementBanner placement="home_top" />
+            <HomepageOffers />
             <HomepageProductSections />
             <AdvertisementBanner placement="home_sidebar" />
             <CategoriesSection />
