@@ -102,8 +102,12 @@ Deno.test("classifyHttp: success, definite rejection, retryable, ambiguous", () 
 });
 
 Deno.test("MSG91 request bodies", () => {
-  assertEquals(msg91SmsBody("template1", "9876543210", { order_id: "ELA-1001" }), {
-    template_id: "template1", short_url: "0", recipients: [{ mobiles: "919876543210", order_id: "ELA-1001" }],
+  assertEquals(msg91SmsBody("6af010ffd403a1a1740b7ee2", "9876543210", { order_id: "ELA-1001" }), {
+    template_id: "6af010ffd403a1a1740b7ee2", short_url: "0", recipients: [{ mobiles: "919876543210", order_id: "ELA-1001" }],
+  });
+  assertEquals(msg91SmsBody("6af011b14c2dfee042086d92", "9876543210", { order_id: "ELA-1001", rider_name: "Ravi", rider_phone: "9123456789" }), {
+    template_id: "6af011b14c2dfee042086d92", short_url: "0",
+    recipients: [{ mobiles: "919876543210", order_id: "ELA-1001", rider_name: "Ravi", rider_phone: "9123456789" }],
   });
   const wa = msg91WhatsAppBody("9000000009", "order_confirmed", "en", "9876543210", ["A"]);
   assertEquals(wa.integrated_number, "919000000009");
@@ -154,7 +158,10 @@ const setup = (settings: unknown, rows: ClaimedRow[], env: { live?: boolean; key
 const call = (role = "service_role") =>
   worker(new Request("http://x/", { method: "POST", headers: { Authorization: `Bearer ${jwt(role)}` } }));
 
-const LIVE = { mode: "live", sms: { enabled: true, confirmation_flow_id: "flow-c", dispatch_flow_id: "flow-d" } };
+// Template IDs of the approved MSG91 flows (stored in platform_settings, never in code).
+const CONFIRM_TEMPLATE = "6af010ffd403a1a1740b7ee2";
+const DISPATCH_TEMPLATE = "6af011b14c2dfee042086d92";
+const LIVE = { mode: "live", sms: { enabled: true, confirmation_flow_id: CONFIRM_TEMPLATE, dispatch_flow_id: DISPATCH_TEMPLATE } };
 
 Deno.test("worker rejects non-service callers without touching anything", async () => {
   setup(LIVE, [row()], { live: true, key: true });
@@ -219,7 +226,7 @@ Deno.test("worker: live SMS confirmation sends once with the right flow and reco
   assertEquals(fetchCalls.length, 1);
   assertEquals(fetchCalls[0].url, "https://control.msg91.com/api/v5/flow/");
   assertEquals(fetchCalls[0].body, {
-    template_id: "flow-c", short_url: "0", recipients: [{ mobiles: "919876543210", order_id: "ELA-1001" }],
+    template_id: CONFIRM_TEMPLATE, short_url: "0", recipients: [{ mobiles: "919876543210", order_id: "ELA-1001" }],
   });
   assertEquals(completed[0], { p_id: "n1", p_outcome: "sent", p_provider_request_id: "req-1", p_error: null, p_phone_last4: "3210" });
 });
@@ -227,12 +234,20 @@ Deno.test("worker: live SMS confirmation sends once with the right flow and reco
 Deno.test("worker: live dispatch SMS uses the dispatch flow and rider details", async () => {
   setup(LIVE, [row({ event: "order_dispatched", order_status: "shipped", partner_type: "porter", rider_name: "Ravi", rider_phone: "9123456789" })], { live: true, key: true });
   await call();
-  assertEquals(fetchCalls[0].body.template_id, "flow-d");
-  assertEquals(fetchCalls[0].body.recipients[0], { mobiles: "919876543210", order_id: "ELA-1001", rider_name: "Ravi", rider_phone: "9123456789" });
+  assertEquals(fetchCalls[0].url, "https://control.msg91.com/api/v5/flow/");
+  assertEquals(fetchCalls[0].body, {
+    template_id: DISPATCH_TEMPLATE, short_url: "0",
+    recipients: [{ mobiles: "919876543210", order_id: "ELA-1001", rider_name: "Ravi", rider_phone: "9123456789" }],
+  });
+});
+
+Deno.test("SMS variables are named: confirmation sends order_id only (no amount)", () => {
+  assertEquals(buildSmsVariables(row()), { order_id: "ELA-1001" });
+  assertEquals(buildSmsVariables(row({ order_value: null })), { order_id: "ELA-1001" }, "amount is not used");
+  assertEquals(buildSmsVariables(row({ order_number: " " })), null);
 });
 
 Deno.test("SMS variables use the customer-facing order number and require real rider details", () => {
-  assertEquals(buildSmsVariables(row()), { order_id: "ELA-1001" });
   const dispatch = row({ event: "order_dispatched", partner_type: "porter", rider_name: " Ravi Kumar ", rider_phone: "+91 91234 56789" });
   assertEquals(buildSmsVariables(dispatch), { order_id: "ELA-1001", rider_name: "Ravi Kumar", rider_phone: "9123456789" });
   for (const missing of [{ rider_name: null }, { rider_name: " \n " }, { rider_phone: null }, { rider_phone: "invalid" }, { partner_type: null }, { order_number: " " }]) {
@@ -384,3 +399,103 @@ Deno.test("worker: claim error returns 500 and sends nothing", async () => {
   assertStrictEquals(res.status, 500);
   assertEquals(fetchCalls.length, 0);
 });
+
+// ---------------------------------------------------------------------------
+// Positional-only SMS, channel-specific validation, and safety gates per event
+// ---------------------------------------------------------------------------
+const DISPATCHED = { event: "order_dispatched" as const, order_status: "shipped", partner_type: "porter", rider_name: "Ravi", rider_phone: "9123456789" };
+
+Deno.test("SMS payloads match the MSG91 API examples exactly (named variables, no VARn, no amount)", async () => {
+  setup(LIVE, [row({ order_value: 249.5 }), row({ id: "n2", ...DISPATCHED })], { live: true, key: true });
+  await call();
+  assertEquals(fetchCalls.length, 2);
+  for (const c of fetchCalls) assertEquals(c.url, "https://control.msg91.com/api/v5/flow/");
+  assertEquals(fetchCalls[0].body, {
+    template_id: "6af010ffd403a1a1740b7ee2", short_url: "0",
+    recipients: [{ mobiles: "919876543210", order_id: "ELA-1001" }],
+  });
+  assertEquals(fetchCalls[1].body, {
+    template_id: "6af011b14c2dfee042086d92", short_url: "0",
+    recipients: [{ mobiles: "919876543210", order_id: "ELA-1001", rider_name: "Ravi", rider_phone: "9123456789" }],
+  });
+  for (const c of fetchCalls) {
+    const keys = Object.keys(c.body.recipients[0]);
+    assert(!keys.some((k) => /^VAR\d+$/.test(k)), "no positional variables");
+    assert(!keys.includes("amount"), "no amount variable");
+  }
+});
+
+Deno.test("confirmation SMS without an amount still sends; WhatsApp confirmation mapping is unchanged", async () => {
+  setup({ ...LIVE, whatsapp: { enabled: true, integrated_number: "9000000009", confirmation_template: "wa-c", dispatch_template: "wa-d" } },
+    [row({ order_value: null }), row({ id: "n2", channel: "whatsapp" })], { live: true, key: true });
+  await call();
+  assertEquals(completed.map((c) => [c.p_id, c.p_outcome]), [["n1", "sent"], ["n2", "sent"]]);
+  assertEquals(fetchCalls[0].body.recipients[0], { mobiles: "919876543210", order_id: "ELA-1001" });
+  assertEquals(fetchCalls[1].body, msg91WhatsAppBody("9000000009", "wa-c", "en", "9876543210", ["ELA-1001", "250"]));
+});
+
+Deno.test("SMS with a missing order number fails closed and is never sent", async () => {
+  for (const extra of [{}, DISPATCHED]) {
+    setup(LIVE, [row({ ...extra, order_number: " " })], { live: true, key: true });
+    await call();
+    assertEquals([fetchCalls.length, completed[0].p_outcome], [0, "failed"]);
+  }
+});
+
+Deno.test("SMS retry handling: 503/429 and network errors retry, timeout is unknown, DLT rejection fails", async () => {
+  const cases: Array<[() => Promise<Response>, string]> = [
+    [async () => new Response("busy", { status: 503 }), "retry"],
+    [async () => new Response("{}", { status: 429 }), "retry"],
+    [async () => { throw new TypeError("connection refused"); }, "retry"],
+    [async () => { throw new DOMException("aborted", "AbortError"); }, "unknown"],
+    [async () => new Response('{"type":"error","message":"Template ID missing or invalid (211)"}'), "failed"],
+  ];
+  for (const extra of [{}, DISPATCHED]) {
+    for (const [impl, outcome] of cases) {
+      setup(LIVE, [row(extra)], { live: true, key: true });
+      fetchImpl = impl;
+      await call();
+      assertEquals([fetchCalls.length, completed[0].p_outcome], [1, outcome]);
+    }
+  }
+});
+
+Deno.test("SMS validation does not depend on WhatsApp validation (and vice versa)", async () => {
+  // Rider name missing: WhatsApp falls back to "our delivery partner" and sends; SMS needs the real name.
+  const noName = { ...DISPATCHED, rider_name: null };
+  setup({ ...LIVE, whatsapp: { enabled: true, integrated_number: "9000000009", confirmation_template: "wa-c", dispatch_template: "wa-d" } },
+    [row({ id: "s", ...noName }), row({ id: "w", channel: "whatsapp", ...noName })], { live: true, key: true });
+  await call();
+  assertEquals(completed.map((c) => [c.p_id, c.p_outcome]), [["s", "failed"], ["w", "sent"]]);
+  assert(String(completed[0].p_error).includes("rider name"), "SMS-specific reason, not the WhatsApp one");
+  assertEquals(fetchCalls.length, 1);
+});
+
+for (const [label, extra] of [["confirmation", {}], ["dispatch", DISPATCHED]] as const) {
+  Deno.test(`safety (${label} SMS): off, record_only, no activation secret, no auth key, no flow id -> nothing sent`, async () => {
+    setup({ ...LIVE, mode: "off" }, [row(extra)], { live: true, key: true });
+    await call();
+    assertEquals(fetchCalls.length, 0, "off");
+
+    setup({ ...LIVE, mode: "record_only" }, [row(extra)], { live: true, key: true });
+    await call();
+    assertEquals([fetchCalls.length, completed[0].p_outcome], [0, "skipped"], "record_only");
+    assert(String(completed[0].p_error).includes("Record only"));
+
+    setup(LIVE, [row(extra)], { live: false, key: true });
+    await call();
+    assertEquals([fetchCalls.length, completed[0].p_outcome], [0, "skipped"], "no ORDER_NOTIFICATIONS_LIVE");
+
+    setup(LIVE, [row(extra)], { live: true, key: false });
+    await call();
+    assertEquals([fetchCalls.length, completed[0].p_outcome], [0, "skipped"], "no MSG91_AUTH_TOKEN");
+
+    setup({ mode: "live", sms: { enabled: true } }, [row(extra)], { live: true, key: true });
+    await call();
+    assertEquals([fetchCalls.length, completed[0].p_outcome], [0, "skipped"], "no flow id");
+
+    setup({ ...LIVE, sms: { ...LIVE.sms, enabled: false } }, [row(extra)], { live: true, key: true });
+    await call();
+    assertEquals([fetchCalls.length, completed[0].p_outcome], [0, "skipped"], "SMS disabled");
+  });
+}

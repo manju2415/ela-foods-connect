@@ -128,17 +128,27 @@ export function buildVariables(row: ClaimedRow): string[] | null {
   ];
 }
 
-/** Named SMS variables; keep these separate from the positional WhatsApp templates. */
-export type SmsVariables = { order_id: string } | { order_id: string; rider_name: string; rider_phone: string };
+/**
+ * SMS (MSG91 Flow) variables, named exactly as in the approved flows' API examples:
+ *   order_confirmed:  { order_id }
+ *   order_dispatched: { order_id, rider_name, rider_phone }
+ * No positional VARn keys and no amount. Validated separately from WhatsApp:
+ * returns null (never sent) when a value the SMS template needs is missing,
+ * instead of sending a blank variable.
+ */
+export type SmsVariables =
+  | { order_id: string }
+  | { order_id: string; rider_name: string; rider_phone: string };
 
 export function buildSmsVariables(row: ClaimedRow): SmsVariables | null {
-  const orderNumber = fitVar(row.order_number);
+  const orderNumber = fitVar(row.order_number ?? "");
   if (!orderNumber) return null;
   if (row.event === "order_confirmed") return { order_id: orderNumber };
-
+  // A dispatch record (partner) plus the real rider details are required.
+  if (!row.partner_type) return null;
   const riderName = fitVar(row.rider_name ?? "");
   const riderPhone = normalizeIndianMobile(row.rider_phone);
-  if (!row.partner_type || !riderName || !riderPhone) return null;
+  if (!riderName || !riderPhone) return null;
   return { order_id: orderNumber, rider_name: riderName, rider_phone: riderPhone };
 }
 
@@ -196,7 +206,10 @@ async function post(url: string, authKey: string, body: unknown): Promise<SendOu
 export const MSG91_FLOW_URL = "https://control.msg91.com/api/v5/flow/";
 export const MSG91_WHATSAPP_URL = "https://api.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/";
 
-/** template_id is the MSG91 API template ID, not the DLT registration ID. */
+/**
+ * MSG91 Flow body. template_id is the flow's API template ID from
+ * platform_settings (not the DLT registration ID); variables are named only.
+ */
 export function msg91SmsBody(templateId: string, phone10: string, vars: SmsVariables) {
   return { template_id: templateId, short_url: "0", recipients: [{ mobiles: `91${phone10}`, ...vars }] };
 }
