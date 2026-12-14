@@ -15,6 +15,9 @@ import { Separator } from "@/components/ui/separator";
 import { useStorePickupStockMap } from "@/hooks/useStorePickupStock";
 import { CartStockNote } from "@/components/CartStockNote";
 import { Minus, Plus, Trash2, ShoppingBag, ArrowLeft, Store } from "lucide-react";
+import { CartOfferProgress } from "@/components/offers/CartOfferProgress";
+import { useCartOfferPreview, useOfferIndex } from "@/hooks/useOffers";
+import { lineTotal } from "@/lib/offers";
 
 interface CartSheetProps {
   open: boolean;
@@ -28,9 +31,24 @@ const CartSheet = ({ open, onOpenChange }: CartSheetProps) => {
   const { data: pickupStockMap } = useStorePickupStockMap(items.map((item) => item.product_id));
   const navigate = useNavigate();
   const { calculateShipping } = useShippingSettings();
-  const displayTotalPrice = memberPricing ? memberTotalPrice : totalPrice;
-  const shippingAmount = calculateShipping(displayTotalPrice);
+  const clientTotalPrice = memberPricing ? memberTotalPrice : totalPrice;
+  // Offers: while switched on, the signed-in shopper's cart is priced by the
+  // server (offer units, savings, ₹9 progress). Otherwise exactly as before.
+  const { enabled: offersOn, index: offerIndex } = useOfferIndex();
+  const { data: offerPreview } = useCartOfferPreview(user ? items : []);
+  const serverPriced = offersOn && !!user && !!offerPreview?.enabled && offerPreview.signed_in === true && !offerPreview.error
+    && typeof offerPreview.subtotal === "number";
+  const offerLinesByCartLine = new Map<number, NonNullable<typeof offerPreview>["lines"]>();
+  if (serverPriced) {
+    for (const l of offerPreview?.lines ?? []) {
+      if (l.cart_line) offerLinesByCartLine.set(l.cart_line, [...(offerLinesByCartLine.get(l.cart_line) ?? []), l]);
+    }
+  }
+  const displayTotalPrice = serverPriced ? Number(offerPreview!.subtotal) : clientTotalPrice;
+  // Promotional units don't count toward free delivery (same rule as the server).
+  const shippingAmount = calculateShipping(serverPriced ? Number(offerPreview!.regular_subtotal ?? displayTotalPrice) : displayTotalPrice);
   const cartTotal = displayTotalPrice + shippingAmount;
+  const guestOfferItems = offersOn && !user && items.some((item) => offerIndex.forItem(item.product_id, item.variant_id ?? null).length > 0);
 
   const handleCheckout = () => {
     onOpenChange(false);
@@ -93,7 +111,12 @@ const CartSheet = ({ open, onOpenChange }: CartSheetProps) => {
         ) : (
           <>
             <div className="flex-1 overflow-y-auto py-4 space-y-4 -mx-1 px-1">
-              {items.map((item) => (
+              {items.map((item, idx) => {
+                const regularUnit = memberPricing
+                  ? (item.variant ? (item.variant.member_price ?? item.variant.price) : (item.product.member_price ?? item.product.price))
+                  : (item.variant?.price ?? item.product.price);
+                const offerLines = serverPriced ? offerLinesByCartLine.get(idx + 1) : undefined;
+                return (
                 <div key={item.id} className="flex gap-3 sm:gap-4">
                   <img
                     src={item.product.images?.[0] || "/placeholder.svg"}
@@ -110,10 +133,14 @@ const CartSheet = ({ open, onOpenChange }: CartSheetProps) => {
                       <p className="text-xs text-muted-foreground">{item.variant.label}</p>
                     )}
                     <p className="text-primary font-semibold">
-                      ₹{memberPricing
-                        ? (item.variant ? (item.variant.member_price ?? item.variant.price) : (item.product.member_price ?? item.product.price))
-                        : (item.variant?.price ?? item.product.price)}
+                      ₹{regularUnit}
                     </p>
+                    {offerLines && offerLines.length > 0 && (
+                      <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                        {offerLines.map((l) => `${l.units} × ₹${Number(l.unit_price)} offer`).join(" + ")}
+                        {" · line total ₹"}{lineTotal(item.quantity, Number(regularUnit), offerLines).toFixed(2)}
+                      </p>
+                    )}
                     <CartStockNote
                         quantity={item.quantity}
                         stock={item.variant ? item.variant.stock_quantity : item.product.stock_quantity}
@@ -150,10 +177,18 @@ const CartSheet = ({ open, onOpenChange }: CartSheetProps) => {
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="border-t pt-4 space-y-4">
+              {serverPriced && <CartOfferProgress preview={offerPreview} onNavigate={() => onOpenChange(false)} />}
+              {guestOfferItems && (
+                <p className="rounded-lg border border-rose-200 bg-rose-50/60 p-3 text-sm dark:border-rose-900/60 dark:bg-rose-950/20">
+                  <button type="button" onClick={handleLogin} className="font-semibold text-primary hover:underline">Log in</button>
+                  {" "}to get offer prices on items in your cart.
+                </p>
+              )}
               <div className="space-y-2">
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Subtotal</span>

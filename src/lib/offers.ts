@@ -1,6 +1,8 @@
-// Offers & Promotions (Stage A: admin only). Labels, IST date handling,
-// status and form validation for /admin/offers. The database re-checks every
-// rule (20261103200000_offers_stage_a.sql); these only drive the form.
+// Offers & Promotions. Labels, IST date handling, status and form validation
+// for /admin/offers, plus display helpers for the customer screens. The
+// database decides every price and re-checks every rule
+// (20261103200000_offers_stage_a.sql, 20261104100000_offers_stage_b_pricing.sql,
+// 20261214100000_offers_stage_c_customer.sql); nothing here prices an order.
 
 export type OfferKind = "cart_unlock" | "festival" | "deal_of_day";
 export type OfferStatus = "off" | "scheduled" | "live" | "ended";
@@ -21,6 +23,7 @@ export interface OfferRow {
   customer_limit_period: LimitPeriod;
   total_units_cap: number | null;
   audience: OfferAudience;
+  banner_image_url?: string | null;
   updated_at: string;
 }
 
@@ -161,6 +164,7 @@ export interface OfferForm {
   customer_limit_period: LimitPeriod;
   total_units_cap: string;
   audience: OfferAudience;
+  banner_image_url: string;
   items: OfferFormItem[];
 }
 
@@ -181,6 +185,7 @@ export function emptyOfferForm(kind: OfferKind, now: Date = new Date()): OfferFo
     customer_limit_period: kind === "cart_unlock" ? "day" : "offer",
     total_units_cap: "",
     audience: "all",
+    banner_image_url: "",
     items: [],
   };
 }
@@ -195,6 +200,9 @@ export function validateOfferForm(form: OfferForm): Record<string, string> {
   if (!form.name.trim()) e.name = "Give the offer a name";
   else if (form.name.trim().length > 80) e.name = "Keep the name under 80 characters";
   if (form.description.length > 300) e.description = "Keep the description under 300 characters";
+  if (form.banner_image_url.trim() && !/^https:\/\/\S+$/.test(form.banner_image_url.trim())) {
+    e.banner_image_url = "Upload the image again (it must be an https:// link)";
+  }
 
   const start = istInputToIso(form.starts_at);
   const end = form.ends_at ? istInputToIso(form.ends_at) : null;
@@ -261,6 +269,7 @@ export function toSavePayload(form: OfferForm) {
       customer_limit_period: form.max_units_per_customer.trim() ? form.customer_limit_period : "offer",
       total_units_cap: intOrNull(form.total_units_cap),
       audience: form.audience,
+      banner_image_url: form.banner_image_url.trim() || null,
     },
     p_items: form.items.map((it) => ({
       product_id: it.product_id,
@@ -278,4 +287,197 @@ export function limitsSummary(o: Pick<OfferRow, "max_units_per_order" | "max_uni
   }
   if (o.total_units_cap) parts.push(`${o.total_units_cap} in total`);
   return parts.join(" · ");
+}
+
+// ---------------------------------------------------------------------------
+// Customer display (read-only; prices are always decided by the server)
+// ---------------------------------------------------------------------------
+
+/** One product of a live offer, as get_active_offers returns it. */
+export interface ActiveOfferItem {
+  offer_item_id: string;
+  product_id: string;
+  variant_id: string | null;
+  offer_price: number;
+  product_name: string;
+  slug: string;
+  image: string | null;
+  variant_label: string | null;
+  price: number;
+  member_price: number | null;
+  in_stock?: boolean;
+}
+
+/** A live offer, as get_active_offers returns it ([] while offers are off). */
+export interface ActiveOffer {
+  id: string;
+  kind: OfferKind;
+  name: string;
+  description: string | null;
+  starts_at: string;
+  ends_at: string | null;
+  min_cart_value: number | null;
+  max_units_per_order: number;
+  max_units_per_customer?: number | null;
+  customer_limit_period?: LimitPeriod;
+  audience: OfferAudience;
+  banner_image_url?: string | null;
+  sold_out?: boolean;
+  items: ActiveOfferItem[];
+}
+
+/** One priced cart line from the server (get_cart_offer_preview / preview_checkout). */
+export interface OfferLine {
+  line: number;
+  product_id: string;
+  variant_id: string | null;
+  offer_id: string;
+  offer_item_id: string;
+  kind: OfferKind;
+  units: number;
+  unit_price: number;
+  regular_price: number;
+  /** get_cart_offer_preview only: 1-based position in the cart that was sent. */
+  cart_line?: number;
+}
+
+export interface CartUnlock {
+  offer_id: string;
+  name: string;
+  min_cart_value: number;
+  unlocked: boolean;
+  qualifying_total: number;
+  shortfall: number;
+}
+
+export interface CartOfferPreview {
+  enabled: boolean;
+  signed_in?: boolean;
+  error?: string;
+  lines?: OfferLine[];
+  subtotal?: number;
+  regular_subtotal?: number;
+  savings?: number;
+  unlocks?: CartUnlock[];
+  promo?: { per_order: number; per_day: number; used_today: number };
+}
+
+export const KIND_BADGE: Record<OfferKind, string> = {
+  cart_unlock: "₹9 deal",
+  festival: "Festival offer",
+  deal_of_day: "Deal of the Day",
+};
+
+/** The price this shopper normally pays (member price for members / registration off). */
+export function normalPrice(item: Pick<ActiveOfferItem, "price" | "member_price">, memberPricing: boolean): number {
+  return memberPricing && item.member_price != null ? Number(item.member_price) : Number(item.price);
+}
+
+/** Whether a live offer applies to this shopper (null = not signed in: show it with a login prompt). */
+export function audienceMatches(offer: Pick<ActiveOffer, "audience">, isMember: boolean | null): boolean {
+  if (offer.audience === "all" || isMember === null) return true;
+  return offer.audience === "members" ? isMember : !isMember;
+}
+
+/** A shopper-facing offer for one product/option: the offer and the item. */
+export interface ProductOffer {
+  offer: ActiveOffer;
+  item: ActiveOfferItem;
+}
+
+const itemKey = (productId: string, variantId: string | null | undefined) => `${productId}:${variantId ?? ""}`;
+
+/**
+ * Index of live offers by product (and option). Only offers that would lower
+ * this shopper's normal price are kept, best saving first, mirroring the
+ * server's rule that an offer never raises a price.
+ */
+export function indexOffers(offers: ActiveOffer[], memberPricing: boolean, isMember: boolean | null) {
+  const byItem = new Map<string, ProductOffer[]>();
+  const byProduct = new Map<string, ProductOffer[]>();
+  for (const offer of offers) {
+    if (!audienceMatches(offer, isMember)) continue;
+    for (const item of offer.items) {
+      if (!(Number(item.offer_price) < normalPrice(item, memberPricing))) continue;
+      const entry = { offer, item };
+      const k = itemKey(item.product_id, item.variant_id);
+      byItem.set(k, [...(byItem.get(k) ?? []), entry]);
+      byProduct.set(item.product_id, [...(byProduct.get(item.product_id) ?? []), entry]);
+    }
+  }
+  const bySaving = (a: ProductOffer, b: ProductOffer) =>
+    (normalPrice(b.item, memberPricing) - Number(b.item.offer_price)) - (normalPrice(a.item, memberPricing) - Number(a.item.offer_price));
+  for (const list of byItem.values()) list.sort(bySaving);
+  for (const list of byProduct.values()) list.sort(bySaving);
+  return {
+    /** Offers for this product with this option (null option = the product itself). */
+    forItem: (productId: string, variantId?: string | null) => byItem.get(itemKey(productId, variantId)) ?? [],
+    /** Offers for any option of this product. */
+    forProduct: (productId: string) => byProduct.get(productId) ?? [],
+  };
+}
+
+/** Short badge text, e.g. "₹9 on ₹250+ carts", "Festival ₹150", "Deal ₹140". */
+export function offerBadgeText({ offer, item }: ProductOffer): string {
+  const price = `₹${Number(item.offer_price).toLocaleString("en-IN")}`;
+  if (offer.kind === "cart_unlock") {
+    return `${price} on ₹${Number(offer.min_cart_value ?? 0).toLocaleString("en-IN")}+ carts`;
+  }
+  return offer.kind === "deal_of_day" ? `Deal ${price}` : `Offer ${price}`;
+}
+
+/** Customer-facing rules line for an offer. */
+export function offerRulesText(offer: ActiveOffer, promo?: { per_order: number; per_day: number }): string {
+  const parts: string[] = [];
+  if (offer.kind === "cart_unlock") {
+    parts.push(`Add ₹${Number(offer.min_cart_value ?? 0).toLocaleString("en-IN")} of other products to unlock`);
+    const perOrder = promo?.per_order ?? 1;
+    const perDay = promo?.per_day ?? 1;
+    parts.push(`${perOrder} ₹9 item per order`);
+    parts.push(`${perDay} per customer per day`);
+  } else {
+    parts.push(`Up to ${offer.max_units_per_order} per order at this price`);
+    if (offer.max_units_per_customer) {
+      parts.push(`${offer.max_units_per_customer} per customer${offer.customer_limit_period === "day" ? " per day" : ""}`);
+    }
+  }
+  return parts.join(" · ");
+}
+
+/** "2h 05m 09s" / "3d 4h" until the end, or null when there's no end or it has passed. */
+export function countdownText(endsAt: string | null, now: number = Date.now()): string | null {
+  if (!endsAt) return null;
+  const ms = new Date(endsAt).getTime() - now;
+  if (!(ms > 0)) return null;
+  const s = Math.floor(ms / 1000);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (d > 0) return `${d}d ${h}h`;
+  return `${h}h ${pad(m)}m ${pad(sec)}s`;
+}
+
+/** Offer units per cart line (1-based line = position in the cart sent to the server). */
+export function offerUnitsByLine(lines: OfferLine[] | undefined): Map<number, OfferLine[]> {
+  const m = new Map<number, OfferLine[]>();
+  for (const l of lines ?? []) m.set(l.line, [...(m.get(l.line) ?? []), l]);
+  return m;
+}
+
+/** Total charged for one cart line: offer units at their price, the rest at the normal price. */
+export function lineTotal(quantity: number, regularPrice: number, lines: OfferLine[] | undefined): number {
+  let left = quantity;
+  let total = 0;
+  for (const l of lines ?? []) {
+    total += Number(l.unit_price) * l.units;
+    left -= l.units;
+  }
+  return total + Math.max(left, 0) * regularPrice;
+}
+
+/** Regular-priced subtotal (the coupon / free-delivery / ₹9 base) from a server-priced subtotal. */
+export function regularSubtotal(subtotal: number, lines: OfferLine[] | undefined): number {
+  return subtotal - (lines ?? []).reduce((sum, l) => sum + Number(l.unit_price) * l.units, 0);
 }

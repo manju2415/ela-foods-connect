@@ -12,6 +12,7 @@ import { Carousel, CarouselContent, CarouselItem, type CarouselApi } from "@/com
 import ProductCard from "@/components/ProductCard";
 import HomepageProductSections from "@/components/HomepageProductSections";
 import { AdvertisementBanner } from "@/components/AdvertisementBanner";
+import { HomepageOffers } from "@/components/offers/OfferSections";
 
 // Grid shows this many categories, then an "All" tile for the rest.
 const GRID_CATEGORY_LIMIT = 7;
@@ -406,6 +407,7 @@ export function AppHome() {
       <AppCategoryGrid />
       <div className="pt-2">
         <OrderAgainRow />
+        <HomepageOffers variant="app" />
         <HomepageProductSections variant="app" />
         <FastSellingRow />
         <DealsRow />

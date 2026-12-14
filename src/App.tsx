@@ -46,6 +46,7 @@ const UserAgreementPage = lazy(() => import("./pages/UserAgreement"));
 const ShopByCategory = lazy(() => import("./pages/ShopByCategory"));
 const ProductDetail = lazy(() => import("./pages/ProductDetail"));
 const Checkout = lazy(() => import("./pages/Checkout"));
+const OffersPage = lazy(() => import("./pages/Offers"));
 const About = lazy(() => import("./pages/About"));
 const Contact = lazy(() => import("./pages/Contact"));
 const DeliveryDashboard = lazy(() => import("./pages/DeliveryDashboard"));
@@ -269,6 +270,7 @@ function App() {
                         <Route path="/role-redirect" element={<AuthGuard><RoleBasedRedirect /></AuthGuard>} />
                         <Route path="/dashboard" element={<Dashboard />} />
                         <Route path="/products" element={<Products />} />
+                        <Route path="/offers" element={<OffersPage />} />
                         <Route path="/categories" element={<ShopByCategory />} />
                         <Route path="/category/:slug" element={<CategoryPage />} />
                         <Route path="/category/:slug/:subSlug" element={<CategoryPage />} />

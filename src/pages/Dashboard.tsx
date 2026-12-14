@@ -118,6 +118,9 @@ interface OrderItem {
   product_price: number;
   quantity: number;
   total_price: number;
+  // Offers: set on rows charged at an offer price.
+  offer_id?: string | null;
+  regular_price?: number | null;
 }
 
 interface ReferralCode {
@@ -1396,7 +1399,7 @@ const Dashboard = ({ hideChrome = false }: DashboardProps) => {
                     <TableBody>
                       {orderItems.map((item) => (
                         <TableRow key={item.id}>
-                          <TableCell>{item.product_name}</TableCell>
+                          <TableCell>{item.product_name}{item.offer_id && <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-900/40 dark:text-rose-200">Offer price{item.regular_price ? ` (was ₹${Number(item.regular_price).toFixed(2)})` : ""}</span>}</TableCell>
                           <TableCell className="text-right">
                             ₹{Number(item.product_price).toFixed(2)}
                           </TableCell>
