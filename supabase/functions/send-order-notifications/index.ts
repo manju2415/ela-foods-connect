@@ -1,8 +1,11 @@
-// Order notification worker. Called by pg_cron every minute (see
-// otp_diagnostics/52_PROPOSED_order_notifications_cron.sql, not scheduled yet)
-// with the service-role key. Claims due rows from order_notifications (queued
-// by the database: paid-order trigger, admin Dispatch / Resend) and sends
-// them through MSG91, writing each result back.
+// Order notification worker. Called every minute by the production pg_cron job
+// 'send-order-notifications-every-minute', which sends the scheduler key it
+// reads from Vault ('order_notifications_service_key'). Setup scripts:
+// otp_diagnostics/52 and 77 (77 also sends the apikey header); read-only check: 79.
+// Only the service role may run it: a service_role JWT, or this project's own
+// secret key. Claims due rows from order_notifications (queued by the
+// database: paid-order trigger, admin Dispatch / Resend) and sends them
+// through MSG91, writing each result back.
 //
 // Sends nothing unless ALL of these hold:
 //   * platform_settings.order_notifications.mode = 'live'

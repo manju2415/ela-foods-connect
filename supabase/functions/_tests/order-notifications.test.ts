@@ -401,7 +401,7 @@ Deno.test("worker: claim error returns 500 and sends nothing", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// Positional-only SMS, channel-specific validation, and safety gates per event
+// Named-variable SMS, channel-specific validation, and safety gates per event
 // ---------------------------------------------------------------------------
 const DISPATCHED = { event: "order_dispatched" as const, order_status: "shipped", partner_type: "porter", rider_name: "Ravi", rider_phone: "9123456789" };
 
