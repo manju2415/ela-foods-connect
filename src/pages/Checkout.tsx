@@ -451,7 +451,7 @@ const Checkout = () => {
   const offerPreviewQuery = useQuery({
     queryKey: ["checkout-offer-preview", user?.id ?? null, JSON.stringify([previewItems, previewAddress, fulfillmentType, pickupStoreId, appliedCoupon?.code ?? null, useWallet])],
     queryFn: async (): Promise<CheckoutPreview> => {
-      const { data, error } = await supabase.rpc("preview_checkout", {
+      const { data, error } = await (supabase as any).rpc("preview_checkout", {
         p_items: previewItems,
         p_shipping_address: previewAddress,
         p_fulfillment_type: fulfillmentType,

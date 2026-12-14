@@ -83,7 +83,7 @@ export function useCartOfferPreview(items: CartLineInput[]) {
   return useQuery({
     queryKey: ["cart-offer-preview", user?.id ?? null, JSON.stringify(payload)],
     queryFn: async (): Promise<CartOfferPreview> => {
-      const { data, error } = await supabase.rpc("get_cart_offer_preview", { p_items: payload });
+      const { data, error } = await (supabase as any).rpc("get_cart_offer_preview", { p_items: payload });
       if (error) throw error;
       return (data ?? { enabled: false }) as unknown as CartOfferPreview;
     },
