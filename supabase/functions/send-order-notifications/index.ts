@@ -114,8 +114,20 @@ serve(async (req) => {
       return { outcome: "skipped", error: "Not sent: the order is no longer paid and active" };
     }
     if (!phone) return { outcome: "failed", error: "No valid 10-digit mobile number on the order" };
-    const vars = buildVariables(row);
-    if (!vars) return { outcome: "failed", error: "No dispatch details for this order" };
+    // Each channel validates its own variables: SMS never depends on the
+    // WhatsApp mapping and vice versa. Checked before the mode gates so
+    // record_only still shows rows that could never be sent.
+    const smsVars = row.channel === "sms" ? buildSmsVariables(row) : null;
+    const waVars = row.channel === "whatsapp" ? buildVariables(row) : null;
+    if (row.channel === "sms" && !smsVars) {
+      return {
+        outcome: "failed",
+        error: row.event === "order_confirmed"
+          ? "Missing order number"
+          : "Missing order number or dispatch rider name/phone",
+      };
+    }
+    if (row.channel === "whatsapp" && !waVars) return { outcome: "failed", error: "No dispatch details for this order" };
 
     if (settings.mode === "record_only") return { outcome: "skipped", error: "Record only: not sent" };
     if (!liveActivated) return { outcome: "skipped", error: "Not sent: live sending is not activated on the server" };
@@ -126,8 +138,6 @@ serve(async (req) => {
       if (!confirmed && !["shipped", "out_for_delivery", "delivered", "undelivered"].includes(row.order_status)) {
         return { outcome: "skipped", error: "Not sent: order is not dispatched" };
       }
-      const smsVars = buildSmsVariables(row);
-      if (!smsVars) return { outcome: "failed", error: "Missing order number or dispatch rider name/phone" };
       const flowId = confirmed ? settings.sms.confirmationFlowId : settings.sms.dispatchFlowId;
       if (!settings.sms.enabled || !flowId) return { outcome: "skipped", error: "Not sent: SMS template not configured" };
       if (!confirmed) {
@@ -152,13 +162,13 @@ serve(async (req) => {
           return { outcome: "deferred" };
         }
       }
-      return await sendSms(authKey, flowId, phone, smsVars);
+      return await sendSms(authKey, flowId, phone, smsVars!);
     }
     const wa = settings.whatsapp;
     const template = confirmed ? wa.confirmationTemplate : wa.dispatchTemplate;
     if (!wa.enabled || !template || !wa.integratedNumber) {
       return { outcome: "skipped", error: "Not sent: WhatsApp template not configured" };
     }
-    return await sendWhatsApp(authKey, wa.integratedNumber, template, wa.language, phone, vars);
+    return await sendWhatsApp(authKey, wa.integratedNumber, template, wa.language, phone, waVars!);
   }
 });

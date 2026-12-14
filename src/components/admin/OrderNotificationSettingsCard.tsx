@@ -110,12 +110,12 @@ export function OrderNotificationSettingsCard() {
             <div className="space-y-1">
               <Label htmlFor="notif-sms-confirm">Confirmation flow/template ID</Label>
               <Input id="notif-sms-confirm" value={form.sms.confirmation_flow_id} onChange={(e) => setSms({ confirmation_flow_id: e.target.value })} />
-              <p className="text-xs text-muted-foreground">##VAR1## order number, ##VAR2## amount</p>
+              <p className="text-xs text-muted-foreground">order_id = Order number</p>
             </div>
             <div className="space-y-1">
               <Label htmlFor="notif-sms-dispatch">Dispatch flow/template ID</Label>
               <Input id="notif-sms-dispatch" value={form.sms.dispatch_flow_id} onChange={(e) => setSms({ dispatch_flow_id: e.target.value })} />
-              <p className="text-xs text-muted-foreground">##VAR1## order, ##VAR2## partner, ##VAR3## person, ##VAR4## contact</p>
+              <p className="text-xs text-muted-foreground">order_id = Order number, rider_name = Delivery person's name, rider_phone = Delivery person's 10-digit contact number</p>
             </div>
           </div>
         </div>
