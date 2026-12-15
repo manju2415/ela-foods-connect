@@ -11,17 +11,42 @@
 // deno-lint-ignore-file no-explicit-any
 type Client = any;
 
-const DEFAULT_WEBFORM_URL =
-  "https://backend.appzo.ai/v1/public/route/web-form?form_id=cmuxqybnp0e8ypa0124r3q2s7";
+const DEFAULT_WEBFORM_BASE_URL = "https://backend.appzo.ai/v1/public/route/web-form";
+const DEFAULT_FORM_ID = "cmuxqybnp0e8ypa0124r3q2s7";
 const REQUEST_TIMEOUT_MS = 8000;
 
-// GoodBox expects the +91 format, e.g. +918618570153.
-function toGoodBoxMobile(phone: string | null | undefined): string | null {
-  const last10 = (phone || "").replace(/\D/g, "").slice(-10);
-  return last10.length === 10 ? `+91${last10}` : null;
+// Endpoint and form id come from the environment (Supabase function secrets):
+//   APPZO_WEBFORM_URL  endpoint without the query string (optional)
+//   APPZO_FORM_ID      the web form id (optional)
+//   GOODBOX_WEBFORM_URL  older single full-URL secret, still honoured when
+//                        neither of the two above is set
+// With nothing set, the production endpoint and form id above are used.
+export function resolveWebformUrl(env: { get(name: string): string | undefined } = Deno.env): string {
+  const base = (env.get("APPZO_WEBFORM_URL") || "").trim();
+  const formId = (env.get("APPZO_FORM_ID") || "").trim();
+  if (!base && !formId) {
+    const legacy = (env.get("GOODBOX_WEBFORM_URL") || "").trim();
+    if (legacy) return legacy;
+  }
+  const url = new URL(base || DEFAULT_WEBFORM_BASE_URL);
+  url.searchParams.set("form_id", formId || DEFAULT_FORM_ID);
+  return url.toString();
 }
 
-async function submit(supabase: Client, userId: string): Promise<void> {
+// GoodBox expects the +91 format, e.g. +918618570153. Accepts 10 digits, or
+// the same with a leading 0 / 91 / +91; anything else, or a number that is not
+// an Indian mobile (first digit 6-9), is rejected rather than sent.
+export function toGoodBoxMobile(phone: string | null | undefined): string | null {
+  const digits = (phone || "").replace(/\D/g, "");
+  const last10 =
+    digits.length === 10 ? digits
+    : digits.length === 11 && digits.startsWith("0") ? digits.slice(1)
+    : digits.length === 12 && digits.startsWith("91") ? digits.slice(2)
+    : "";
+  return /^[6-9]\d{9}$/.test(last10) ? `+91${last10}` : null;
+}
+
+export async function submitGoodBoxContact(supabase: Client, userId: string): Promise<void> {
   try {
     const { data: profile } = await supabase
       .from("profiles")
@@ -30,7 +55,7 @@ async function submit(supabase: Client, userId: string): Promise<void> {
       .maybeSingle();
     const mobile = toGoodBoxMobile(profile?.phone);
     if (!mobile) {
-      console.error("[goodbox] no valid mobile number for user", userId);
+      console.error("[goodbox] no valid mobile number, not submitted; user", userId);
       return;
     }
 
@@ -49,7 +74,7 @@ async function submit(supabase: Client, userId: string): Promise<void> {
     let httpStatus: number | null = null;
     let errorText: string | null = null;
     try {
-      const res = await fetch(Deno.env.get("GOODBOX_WEBFORM_URL") || DEFAULT_WEBFORM_URL, {
+      const res = await fetch(resolveWebformUrl(), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mobile_number: mobile }),
@@ -61,11 +86,11 @@ async function submit(supabase: Client, userId: string): Promise<void> {
         status = "sent";
       } else {
         errorText = body.slice(0, 500);
-        console.error("[goodbox] web-form rejected contact:", res.status, errorText);
+        console.error("[goodbox] web-form rejected contact: HTTP", res.status, "user", userId);
       }
     } catch (e) {
       errorText = (e as Error).message;
-      console.error("[goodbox] web-form request failed:", errorText);
+      console.error("[goodbox] web-form request failed; user", userId);
     }
 
     await supabase
@@ -81,7 +106,7 @@ async function submit(supabase: Client, userId: string): Promise<void> {
 // the task alive after the response is sent); otherwise awaited, bounded by
 // the request timeout. Never rejects.
 export async function createGoodBoxContact(supabase: Client, userId: string): Promise<void> {
-  const task = submit(supabase, userId);
+  const task = submitGoodBoxContact(supabase, userId);
   const runtime = (globalThis as any).EdgeRuntime;
   if (runtime && typeof runtime.waitUntil === "function") {
     runtime.waitUntil(task);
