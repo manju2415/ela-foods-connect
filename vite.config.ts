@@ -108,12 +108,12 @@ export default defineConfig(({ mode }) => ({
             // /auth/v1/user for a dead session, or another user's /rest/v1
             // data on a shared browser). Listed first: Workbox uses the first
             // matching route.
-            urlPattern: /^https:\/\/[^/]+\.supabase\.(?:co|in)\/(?:auth|rest|functions|realtime)\/v1\//i,
+            urlPattern: /^https:\/\/[^/]+\.(?:supabase\.(?:co|in)|lovable\.cloud)\/(?:auth|rest|functions|realtime)\/v1\//i,
             handler: "NetworkOnly",
           },
           {
             // Remaining Supabase traffic (Storage images) keeps its existing behaviour.
-            urlPattern: /^https:\/\/.*\.supabase\.co\/.*/i,
+            urlPattern: /^https:\/\/(?:.*\.supabase\.co|[^/]+\.lovable\.cloud\/storage\/v1)\/.*/i,
             handler: "NetworkFirst",
             options: {
               cacheName: "supabase-api-cache",

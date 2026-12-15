@@ -129,7 +129,7 @@ export default function Offers() {
   const { data: statsById } = useQuery({
     queryKey: [...OFFERS_KEY, "stats"],
     queryFn: async () => {
-      const { data, error } = await (supabase as any).rpc("admin_offer_stats");
+      const { data, error } = await supabase.rpc("admin_offer_stats");
       if (error) return new Map<string, OfferStats>();
       return new Map(((data ?? []) as unknown as OfferStats[]).map((r) => [r.offer_id, r]));
     },
@@ -138,7 +138,7 @@ export default function Offers() {
 
   const setMaster = useMutation({
     mutationFn: async (enabled: boolean) => {
-      const { error } = await (supabase as any).rpc("admin_set_offers_enabled", { p_enabled: enabled });
+      const { error } = await supabase.rpc("admin_set_offers_enabled", { p_enabled: enabled });
       if (error) throw error;
     },
     onSuccess: (_d, enabled) => {
