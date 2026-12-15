@@ -829,9 +829,58 @@ export type Database = {
           },
         ]
       }
+      offer_quote_locks: {
+        Row: {
+          consumed_at: string | null
+          consumed_order_id: string | null
+          created_at: string
+          honour_until: string
+          id: string
+          lines: NonNullable<Json>
+          quoted_total: number
+          reserve_until: string
+          superseded_at: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          consumed_at?: string | null
+          consumed_order_id?: string | null
+          created_at?: string
+          honour_until: string
+          id?: string
+          lines?: NonNullable<Json>
+          quoted_total: number
+          reserve_until: string
+          superseded_at?: string | null
+          user_id: string
+        }
+        Update: {
+          consumed_at?: string | null
+          consumed_order_id?: string | null
+          created_at?: string
+          honour_until?: string
+          id?: string
+          lines?: NonNullable<Json>
+          quoted_total?: number
+          reserve_until?: string
+          superseded_at?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "offer_quote_locks_consumed_order_id_fkey"
+            columns: ["consumed_order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       offers: {
         Row: {
           audience: string
+          banner_image_url: string | null
           created_at: string
           created_by: string | null
           customer_limit_period: string
@@ -853,6 +902,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           audience?: string
+          banner_image_url?: string | null
           created_at?: string
           created_by?: string | null
           customer_limit_period?: string
@@ -873,6 +923,7 @@ export type Database = {
         }
         Update: {
           audience?: string
+          banner_image_url?: string | null
           created_at?: string
           created_by?: string | null
           customer_limit_period?: string
@@ -1031,11 +1082,14 @@ export type Database = {
         Row: {
           created_at: string
           id: string
+          offer_id: string | null
+          offer_item_id: string | null
           order_id: string
           product_id: string | null
           product_name: string
           product_price: number
           quantity: number
+          regular_price: number | null
           total_price: number
           variant_id: string | null
           variant_label: string | null
@@ -1044,11 +1098,14 @@ export type Database = {
         Insert: {
           created_at?: string
           id?: string
+          offer_id?: string | null
+          offer_item_id?: string | null
           order_id: string
           product_id?: string | null
           product_name: string
           product_price: number
           quantity: number
+          regular_price?: number | null
           total_price: number
           variant_id?: string | null
           variant_label?: string | null
@@ -1056,16 +1113,33 @@ export type Database = {
         Update: {
           created_at?: string
           id?: string
+          offer_id?: string | null
+          offer_item_id?: string | null
           order_id?: string
           product_id?: string | null
           product_name?: string
           product_price?: number
           quantity?: number
+          regular_price?: number | null
           total_price?: number
           variant_id?: string | null
           variant_label?: string | null
         }
         Relationships: [
+          {
+            foreignKeyName: "order_items_offer_id_fkey"
+            columns: ["offer_id"]
+            isOneToOne: false
+            referencedRelation: "offers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "order_items_offer_item_id_fkey"
+            columns: ["offer_item_id"]
+            isOneToOne: false
+            referencedRelation: "offer_items"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "order_items_order_id_fkey"
             columns: ["order_id"]
@@ -2546,6 +2620,7 @@ export type Database = {
         }
         Returns: Json
       }
+      admin_offer_stats: { Args: Record<PropertyKey, never>; Returns: Json }
       admin_record_registration_payment: {
         Args: {
           p_amount: number
@@ -2568,6 +2643,7 @@ export type Database = {
         Args: { p_active: boolean; p_offer_id: string }
         Returns: undefined
       }
+      admin_set_offers_enabled: { Args: { p_enabled: boolean }; Returns: Json }
       category_deliverable_on: {
         Args: { p_category_id: string; p_date: string }
         Returns: boolean
@@ -2672,6 +2748,7 @@ export type Database = {
         Returns: string
       }
       get_active_offers: { Args: Record<PropertyKey, never>; Returns: Json }
+      get_cart_offer_preview: { Args: { p_items: Json }; Returns: Json }
       get_homepage_product_sections: {
         Args: Record<PropertyKey, never>
         Returns: Json
@@ -2785,6 +2862,23 @@ export type Database = {
         }
         Returns: undefined
       }
+      offers_allocate: {
+        Args: { p_is_member: boolean; p_lines: Json; p_user_id: string }
+        Returns: Json
+      }
+      offers_honour_quote: {
+        Args: { p_quote_id: string; p_user_id: string }
+        Returns: Json
+      }
+      offers_lock_customer: { Args: { p_user_id: string }; Returns: undefined }
+      offers_lock_for_cart: { Args: { p_items: Json }; Returns: undefined }
+      offers_promo_limits: { Args: Record<PropertyKey, never>; Returns: Json }
+      offers_promo_units_today: { Args: { p_user_id: string }; Returns: number }
+      offers_requested: { Args: { p_shipping_address: Json }; Returns: boolean }
+      offers_units_used: {
+        Args: { p_day?: string; p_offer_id: string; p_user_id?: string }
+        Returns: number
+      }
       order_notification_channels: {
         Args: Record<PropertyKey, never>
         Returns: string[]
@@ -2823,6 +2917,19 @@ export type Database = {
           p_payload: Json
           p_payment_id: string
           p_user_id: string
+        }
+        Returns: Json
+      }
+      preview_checkout: {
+        Args: {
+          p_coupon_code?: string
+          p_fulfillment_type?: string
+          p_items: Json
+          p_pickup_store_id?: string
+          p_preferred_delivery_date?: string
+          p_preferred_delivery_slot_id?: string
+          p_shipping_address: Json
+          p_use_wallet?: boolean
         }
         Returns: Json
       }
