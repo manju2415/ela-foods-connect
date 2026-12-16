@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
-import { Gift, PartyPopper, Sparkles } from "lucide-react";
+import { Gift, PartyPopper } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
+import { cn } from "@/lib/utils";
 import type { CartOfferPreview } from "@/lib/offers";
 
 interface CartOfferProgressProps {
@@ -25,6 +26,8 @@ export function CartOfferProgress({ preview, onNavigate }: CartOfferProgressProp
   const next = unlocks.find((u) => !u.unlocked);
 
   let promoNote: JSX.Element | null = null;
+  // The "pick your ₹9 deal" state gets the gold highlight so it isn't missed.
+  let readyToPick = false;
   if (unlocked) {
     promoNote = (
       <p className="flex items-center gap-1.5 text-sm font-medium text-emerald-700 dark:text-emerald-300">
@@ -54,20 +57,36 @@ export function CartOfferProgress({ preview, onNavigate }: CartOfferProgressProp
       </div>
     );
   } else if (next) {
+    readyToPick = true;
     promoNote = (
-      <p className="flex flex-wrap items-center gap-1.5 text-sm">
-        <Sparkles className="h-4 w-4 shrink-0 text-rose-600" />
-        <span>Your cart unlocks a ₹9 deal.</span>
-        <Link to="/offers" onClick={onNavigate} className="font-semibold text-primary underline-offset-2 hover:underline">
-          Pick one
-        </Link>
-      </p>
+      <div className="flex items-center gap-2.5">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-200 text-primary dark:bg-amber-900/60">
+          <Gift className="h-5 w-5" aria-hidden="true" />
+        </span>
+        <p className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2 text-sm font-bold text-foreground">
+          <span>Your cart unlocks a ₹9 deal.</span>
+          <Link
+            to="/offers"
+            onClick={onNavigate}
+            className="-mx-2 rounded-md px-2 py-1.5 text-primary underline decoration-2 underline-offset-4 transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Pick one
+          </Link>
+        </p>
+      </div>
     );
   }
 
   if (!promoNote && savings <= 0) return null;
   return (
-    <div className="space-y-2 rounded-lg border border-rose-200 bg-rose-50/60 p-3 dark:border-rose-900/60 dark:bg-rose-950/20">
+    <div
+      className={cn(
+        "space-y-2 rounded-lg border p-3",
+        readyToPick
+          ? "rounded-xl border-2 border-amber-400 bg-amber-50 shadow-sm transition-colors hover:border-amber-500 focus-within:border-amber-500 dark:border-amber-600 dark:bg-amber-950/30"
+          : "border-rose-200 bg-rose-50/60 dark:border-rose-900/60 dark:bg-rose-950/20",
+      )}
+    >
       {promoNote}
       {savings > 0 && (
         <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">You save {rupees(savings)} with offers</p>
